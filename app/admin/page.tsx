@@ -1,6 +1,6 @@
 'use client';
 import { useState, useEffect } from 'react';
-import AdminDashboard from '@/components/AdminDashboard';
+import AdminDashboard from '@/app/components/AdminDashboard';
 
 export default function AdminPage() {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
