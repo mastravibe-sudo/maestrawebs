@@ -39,7 +39,7 @@ const Header = () => {
             <img
               src="/imag/image1.png"
               alt="MESTRA Logo"
-              className="h-11 sm:h-14 w-auto transition-transform group-hover:scale-105 duration-300"
+              className="h-20 sm:h-20 w-auto transition-transform group-hover:scale-105 duration-300"
             />
           </Link>
 

@@ -1,7 +1,10 @@
 "use client";
 import React, { useState, useRef } from "react";
+import { createClient } from "@/lib/supabase/client";
 
 export default function CareersPage() {
+  const supabase = createClient();
+
   const [formData, setFormData] = useState({
     name: "",
     email: "",
@@ -11,6 +14,7 @@ export default function CareersPage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [selectedJob, setSelectedJob] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState("");
 
   const formRef = useRef<HTMLDivElement>(null);
 
@@ -101,31 +105,48 @@ export default function CareersPage() {
     }, 150);
   };
 
-  const handleGeneralSubmit = (e: React.FormEvent) => {
+  const handleGeneralSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!formData.name || !formData.email) return;
 
+    setSubmitError("");
     setIsSubmitting(true);
 
-    setTimeout(() => {
-      const subject = selectedJob
-        ? `Application for ${selectedJob}`
-        : "General Job Application - Maestra Vibes";
+    let resumePath: string | null = null;
 
-      const body = `Hi Maestra Team,\n\n` +
-        `Name: ${formData.name}\n` +
-        `Email: ${formData.email}\n\n` +
-        `${formData.message}\n\n` +
-        `Please find my resume attached.\n\n` +
-        `Best regards,\n${formData.name}`;
+    if (file) {
+      const fileExt = file.name.split(".").pop();
+      const filePath = `${Date.now()}-${formData.name.replace(/\s+/g, "-")}.${fileExt}`;
 
-      const mailtoLink = `mailto:careers@maestravibes.com?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
-      
-      window.location.href = mailtoLink;
+      const { error: uploadError } = await supabase.storage
+        .from("resumes")
+        .upload(filePath, file);
 
-      setIsSubmitting(false);
-      setSubmitted(true);
-    }, 600);
+      if (uploadError) {
+        setIsSubmitting(false);
+        setSubmitError("Resume upload failed. Please try again.");
+        return;
+      }
+
+      resumePath = filePath;
+    }
+
+    const { error: insertError } = await supabase.from("career_applications").insert({
+      name: formData.name,
+      email: formData.email,
+      position: selectedJob,
+      message: formData.message,
+      resume_url: resumePath,
+    });
+
+    setIsSubmitting(false);
+
+    if (insertError) {
+      setSubmitError("Something went wrong submitting your application. Please try again.");
+      return;
+    }
+
+    setSubmitted(true);
   };
 
   return (
@@ -271,9 +292,9 @@ export default function CareersPage() {
           {submitted ? (
             <div className="text-center py-20 bg-green-50 dark:bg-green-950 rounded-3xl">
               <div className="text-7xl mb-6">✅</div>
-              <h3 className="text-3xl font-semibold mb-4">Application Started!</h3>
+              <h3 className="text-3xl font-semibold mb-4">Application Submitted!</h3>
               <p className="text-lg text-gray-600 dark:text-gray-400 mb-8">
-                Your email client has opened with your details pre-filled.
+                Thanks for applying — our team will review your application and get back to you soon.
               </p>
             </div>
           ) : (
@@ -324,12 +345,16 @@ export default function CareersPage() {
                 </p>
               )}
 
+              {submitError && (
+                <p className="text-red-500 text-sm mb-6">{submitError}</p>
+              )}
+
               <button
                 type="submit"
                 disabled={isSubmitting}
-                className="w-full bg-[#0A66C2] hover:bg-blue-700 text-white py-5 rounded-3xl font-semibold text-lg"
+                className="w-full bg-[#0A66C2] hover:bg-blue-700 text-white py-5 rounded-3xl font-semibold text-lg disabled:opacity-60"
               >
-                {isSubmitting ? "Opening Email..." : "Submit Application"}
+                {isSubmitting ? "Submitting..." : "Submit Application"}
               </button>
             </form>
           )}

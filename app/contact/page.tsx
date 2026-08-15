@@ -2,8 +2,11 @@
 
 import { Mail, Phone, LifeBuoy, CheckCircle, AlertCircle } from "lucide-react";
 import { useState } from "react";
+import { createClient } from "@/lib/supabase/client";
 
 export default function ContactPage() {
+  const supabase = createClient();
+
   const [showChat, setShowChat] = useState(false);
   const [chatMessage, setChatMessage] = useState("");
   const [chatMessages, setChatMessages] = useState([
@@ -67,8 +70,21 @@ export default function ContactPage() {
     }
 
     setIsLoading(true);
-    await new Promise(resolve => setTimeout(resolve, 1600));
+
+    const { error } = await supabase.from("contacts").insert({
+      full_name: formData.fullName,
+      email: formData.email,
+      phone: formData.phone || null,
+      subject: formData.subject,
+      message: formData.message,
+    });
+
     setIsLoading(false);
+
+    if (error) {
+      showToast("Something went wrong. Please try again.", "error");
+      return;
+    }
 
     showToast("Your message has been sent successfully! We'll get back to you within 24 hours.", "success");
 
