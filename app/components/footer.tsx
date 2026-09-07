@@ -207,7 +207,7 @@ const Footer = () => {
               </div>
               <div>
                 <p className="text-sm text-gray-400">Email</p>
-                <a href="mailto:hello@maestravibes.com" className="hover:text-white">Maestravibe@gmail.com</a>
+                <a href="mailto:hello@maestrawebs.com" className="hover:text-white">Maestrawebs@gmail.com</a>
               </div>
               <div>
                 <p className="text-sm text-gray-400">Location</p>
