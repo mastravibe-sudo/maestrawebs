@@ -1,3 +1,4 @@
+// path: app/components/header.tsx
 "use client";
 
 import Link from "next/link";
@@ -69,8 +70,9 @@ const Header = () => {
             ))}
           </nav>
 
-          {/* Desktop Contact Button - SAME AS YOUR PREVIOUS STYLE */}
-          <div className="hidden md:block">
+          {/* Desktop Log in + Contact */}
+          <div className="hidden md:flex items-center gap-5">
+            <Link href="/auth/login" className={`text-sm font-medium transition-all duration-300 ${isWhitePage ? "text-gray-700 hover:text-[#0A66C2]" : "text-white/90 hover:text-white"}`}>Log in</Link>
             <Link href="/contact">
               <button className="rounded-full px-6 py-2 text-sm font-semibold text-blue-500 border border-blue-400 bg-white shadow-lg hover:bg-blue-400 hover:text-white cursor-pointer hover:scale-105 transition-all">
                 CONTACT
@@ -109,6 +111,8 @@ const Header = () => {
                   {item.name}
                 </Link>
               ))}
+
+              <Link href="/auth/login" onClick={() => setMenuOpen(false)} className="block text-lg text-white/90 hover:text-white py-2 transition-all">Log in</Link>
 
               <Link href="/contact" onClick={() => setMenuOpen(false)}>
                 <button className="w-full mt-6 rounded-full py-4 text-base font-semibold bg-blue-600 text-white hover:bg-blue-700 active:scale-95 transition-all">

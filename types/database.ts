@@ -1,4 +1,6 @@
 // path: types/database.ts
+import type { SiteContent, SiteStatus, SiteTheme } from "@/types/sites";
+
 export type ContactStatus = "new" | "read" | "replied";
 export type CareerStatus = "new" | "read" | "accepted" | "rejected";
 export type NewsletterStatus = "new" | "read";
@@ -174,6 +176,48 @@ export interface Database {
         Update: {
           question?: string; answer?: string;
           sort_order?: number; is_active?: boolean; updated_at?: string;
+        };
+        Relationships: [];
+      };
+      templates: {
+        Row: {
+          id: string; slug: string; name: string; description: string | null;
+          preview_image_url: string | null; default_theme: SiteTheme;
+          default_content: SiteContent; is_active: boolean; created_at: string;
+        };
+        Insert: {
+          id?: string; slug: string; name: string; description?: string | null;
+          preview_image_url?: string | null; default_theme?: SiteTheme;
+          default_content?: SiteContent; is_active?: boolean; created_at?: string;
+        };
+        Update: {
+          id?: string; slug?: string; name?: string; description?: string | null;
+          preview_image_url?: string | null; default_theme?: SiteTheme;
+          default_content?: SiteContent; is_active?: boolean; created_at?: string;
+        };
+        Relationships: [];
+      };
+      sites: {
+        Row: {
+          id: string; owner_id: string; template_id: string | null; name: string;
+          subdomain: string; status: SiteStatus; theme: SiteTheme;
+          draft_content: SiteContent; published_theme: SiteTheme | null;
+          published_content: SiteContent | null; published_at: string | null;
+          created_at: string; updated_at: string;
+        };
+        Insert: {
+          id?: string; owner_id: string; template_id?: string | null; name: string;
+          subdomain: string; status?: SiteStatus; theme?: SiteTheme;
+          draft_content?: SiteContent; published_theme?: SiteTheme | null;
+          published_content?: SiteContent | null; published_at?: string | null;
+          created_at?: string; updated_at?: string;
+        };
+        Update: {
+          id?: string; owner_id?: string; template_id?: string | null; name?: string;
+          subdomain?: string; status?: SiteStatus; theme?: SiteTheme;
+          draft_content?: SiteContent; published_theme?: SiteTheme | null;
+          published_content?: SiteContent | null; published_at?: string | null;
+          created_at?: string; updated_at?: string;
         };
         Relationships: [];
       };
