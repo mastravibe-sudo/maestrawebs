@@ -1,4 +1,5 @@
 // path: app/api/ai/assistant/route.ts
+type ConsumeRpc = (fn: "consume_ai_message", args: { p_limit: number }) => Promise<{ data: number | null; error: { message: string } | null }>;
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { GroqError, groqChat, type GroqMessage } from "@/lib/ai/groq";
@@ -70,7 +71,7 @@ export async function POST(request: Request) {
   const plan = await getUserPlan(supabase, user.id);
   const config = PLANS[plan];
 
-  const { data: used, error: usageError } = await supabase.rpc("consume_ai_message", {
+  const { data: used, error: usageError } = await (supabase.rpc.bind(supabase) as unknown as ConsumeRpc)("consume_ai_message", {
     p_limit: config.aiDailyLimit,
   });
   if (usageError || typeof used !== "number") {
