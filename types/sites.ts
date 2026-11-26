@@ -33,14 +33,37 @@ export interface SiteBlock {
 export interface SectionStyle {
   background?: string;
   backgroundTo?: string;
+  gradientDirection?: string;
   titleColor?: string;
   textColor?: string;
   accentColor?: string;
+  borderColor?: string;
+  fontFamily?: string;
+  fontSize?: string;
+  fontWeight?: string;
+  letterSpacing?: string;
+  textAlign?: string;
+  paddingTop?: string;
+  paddingBottom?: string;
+  paddingLeft?: string;
+  paddingRight?: string;
+  marginTop?: string;
+  marginBottom?: string;
+  borderWidth?: string;
+  borderStyle?: string;
+  borderRadius?: string;
+  shadow?: string;
+  opacity?: string;
+  widthMode?: string;
+  maxWidth?: string;
+  minHeight?: string;
+  verticalAlign?: string;
 }
 
 export interface SiteSection {
   id: string;
   type: SectionType;
+  name?: string;
   hidden?: boolean;
   style?: SectionStyle;
   content: Record<string, SectionFieldValue>;

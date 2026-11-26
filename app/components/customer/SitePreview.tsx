@@ -2,6 +2,7 @@
 import type { SiteBlock, SiteSection, SiteTheme } from "@/types/sites";
 import { getString } from "@/lib/services/site-sections";
 import { getBlockString, safeUrl } from "@/lib/services/site-blocks";
+import { sectionCss } from "@/lib/services/site-style";
 import { resolveSectionTheme, sectionBackground } from "@/lib/services/site-theme";
 import ExtraSectionView from "@/app/components/customer/ExtraSections";
 import HeroSection from "@/app/components/customer/HeroSection";
@@ -216,7 +217,7 @@ export default function SitePreview({ siteName, theme, sections, editing = false
         return (
           <div
             key={section.id}
-            style={{ ...(background ? { background } : {}), color: sectionTheme.textColor }}
+            style={{ ...(background ? { background } : {}), color: sectionTheme.textColor, ...sectionCss(section.style) }}
           >
             <SectionView section={section} theme={sectionTheme} />
             {section.type === "custom" && (section.blocks ?? []).length === 0 && editing && (

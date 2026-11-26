@@ -1,7 +1,7 @@
 // path: app/components/customer/SiteEditor.tsx
 "use client";
 
-import { useCallback, useEffect, useMemo, useState, type PointerEventHandler } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEventHandler } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -31,6 +31,7 @@ import {
   Plus,
   Redo2,
   Smartphone,
+  Sparkles,
   Tablet,
   Trash2,
   Undo2,
@@ -66,6 +67,9 @@ import ThemePanel from "@/app/components/customer/ThemePanel";
 import SectionStylePanel from "@/app/components/customer/SectionStylePanel";
 import SectionPicker from "@/app/components/customer/SectionPicker";
 import { SECTION_ICONS } from "@/app/components/customer/SectionIcons";
+import AiPanel from "@/app/components/customer/editor/AiPanel";
+import { useAiAssistant } from "@/app/components/customer/editor/useAiAssistant";
+import { applyAiActions } from "@/lib/services/ai-actions";
 import { useEditorHistory, type EditorState } from "@/app/components/customer/useEditorHistory";
 
 interface SiteEditorProps {
@@ -73,7 +77,7 @@ interface SiteEditorProps {
 }
 
 type DeviceKey = "desktop" | "tablet" | "mobile";
-type PanelKey = "sections" | "design";
+type PanelKey = "sections" | "design" | "ai";
 type SubTab = "content" | "style" | "blocks";
 
 const DEVICES: Array<{ key: DeviceKey; label: string; width: string; Icon: LucideIcon }> = [
@@ -85,6 +89,7 @@ const DEVICES: Array<{ key: DeviceKey; label: string; width: string; Icon: Lucid
 const PANELS: Array<{ key: PanelKey; label: string; Icon: LucideIcon }> = [
   { key: "sections", label: "Sections", Icon: Layers },
   { key: "design", label: "Design and colors", Icon: Palette },
+  { key: "ai", label: "AI Assistant", Icon: Sparkles },
 ];
 
 export default function SiteEditor({ siteId }: SiteEditorProps) {
@@ -112,6 +117,25 @@ export default function SiteEditor({ siteId }: SiteEditorProps) {
   );
 
   const dirty = state !== null && saved !== null && state !== saved;
+
+  const stateRef = useRef<EditorState | null>(null);
+  const openIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    stateRef.current = state;
+    openIdRef.current = openId;
+  });
+
+  const ai = useAiAssistant({
+    siteId,
+    getState: () => stateRef.current,
+    getSelectedId: () => openIdRef.current,
+    onApply: (actions) => commit((cur) => applyAiActions(cur, actions)),
+  });
+
+  const aiPreview = useMemo<EditorState | null>(() => {
+    if (!state || !ai.pending) return null;
+    return applyAiActions(state, ai.pending);
+  }, [state, ai.pending]);
 
   const load = useCallback(async () => {
     try {
@@ -499,6 +523,12 @@ export default function SiteEditor({ siteId }: SiteEditorProps) {
             />
           )}
 
+          {panel === "ai" && (
+            <div className="h-[72vh] rounded-2xl border border-gray-800 bg-[#15151A] p-3">
+              <AiPanel ai={ai} editorState={state} />
+            </div>
+          )}
+
           {panel === "sections" && (
             <>
               <div className="rounded-xl bg-blue-500/10 border border-blue-500/20 px-4 py-3 text-xs text-blue-200 leading-relaxed">
@@ -714,11 +744,21 @@ export default function SiteEditor({ siteId }: SiteEditorProps) {
               <span className="text-xs text-gray-500 capitalize">{device}</span>
             </div>
             <div className="p-3 max-h-[78vh] overflow-y-auto">
+              {aiPreview && (
+                <div className="mb-3 rounded-lg border border-purple-500/30 bg-purple-500/10 px-3 py-2 text-xs text-purple-200">
+                  Previewing AI changes. Click Apply in the AI tab to keep them, or Discard.
+                </div>
+              )}
               <div
                 className="mx-auto overflow-hidden rounded-xl transition-all duration-300"
                 style={{ width: deviceWidth, maxWidth: "100%" }}
               >
-                <SitePreview siteName={state.name || site.name} theme={state.theme} sections={state.sections} editing />
+                <SitePreview
+                  siteName={(aiPreview ?? state).name || site.name}
+                  theme={(aiPreview ?? state).theme}
+                  sections={(aiPreview ?? state).sections}
+                  editing
+                />
               </div>
             </div>
           </div>

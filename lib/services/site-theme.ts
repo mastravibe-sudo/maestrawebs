@@ -1,6 +1,7 @@
 // path: lib/services/site-theme.ts
 import type { ExtraColor, SectionStyle, SiteTheme } from "@/types/sites";
 import { newId } from "@/lib/services/site-sections";
+import { GRADIENT_DIRECTIONS } from "@/lib/services/site-style";
 import { contrastRatio, mixColors, normalizeHex, readableOn } from "@/lib/utils/color";
 
 export type ThemeColorKey = "primaryColor" | "secondaryColor" | "backgroundColor" | "textColor";
@@ -68,7 +69,8 @@ export function sectionBackground(style: SectionStyle | undefined): string | und
   const from = normalizeHex(style?.background);
   if (!from) return undefined;
   const to = normalizeHex(style?.backgroundTo);
-  return to ? `linear-gradient(135deg, ${from}, ${to})` : from;
+  const direction = GRADIENT_DIRECTIONS[style?.gradientDirection ?? ""] ?? "135deg";
+  return to ? `linear-gradient(${direction}, ${from}, ${to})` : from;
 }
 
 /** Returns the theme a single section should use, including its own color overrides. */
