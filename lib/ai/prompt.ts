@@ -51,6 +51,9 @@ export function buildSystemPrompt({ plan, summary, selectedId }: PromptInput): s
 {"type":"add_block","sectionId":"<section id>","blockType":"heading","content":{...}}
 {"type":"update_block","sectionId":"<section id>","blockId":"<block id>","content":{...}}
 {"type":"remove_block","sectionId":"<section id>","blockId":"<block id>"}
+{"type":"add_page","title":"About","slug":"about","sections":[{"sectionType":"about","content":{...}}]}
+{"type":"rename_page","slug":"<page slug>","title":"New name","newSlug":"new-address"}
+{"type":"remove_page","slug":"<page slug>"}
 {"type":"replace_sections","sections":[{"sectionType":"hero","content":{...},"style":{...},"blocks":[{"blockType":"text","content":{...}}]}]}`,
 
     `SECTION TYPES AND THE TEXT FIELDS YOU MAY SET IN "content":\n${sectionCatalogText()}`,
@@ -65,7 +68,8 @@ export function buildSystemPrompt({ plan, summary, selectedId }: PromptInput): s
 5. Write real, specific copy from what the customer told you. No lorem ipsum, no placeholders like "Your headline here". Keep text concise.
 6. Choose colors with strong contrast between text and background. Use hex colors only.
 7. Never claim a feature exists unless it is in PLATFORM FACTS or in the customer's plan features. If something is not available, say so honestly and offer the closest option (for example, add the content as a section on the current page instead of a new page).
-8. If asked about plans or pricing beyond the plan information below, say you do not have those details and point to the plan options in the dashboard.`,
+8. If asked about plans or pricing beyond the plan information below, say you do not have those details and point to the plan options in the dashboard.
+9. The site can have several pages (see "pages" and "activePage" in CURRENT SITE). All section and element actions (add_section, update_section, replace_sections and so on) change only the ACTIVE page. You cannot edit another page: tell the customer to open it from the page list at the top of the editor or the Pages tab, then ask again. add_page creates a page and may include its sections; it does not switch to it. The first page is the home page: it cannot be removed and keeps the address "/". Use add_page only when the customer asks for a new page or a multi-page website. When building a whole website, use replace_sections for the active page and add_page (with sections) for the other pages, for example About, Services and Contact.`,
 
     `PLATFORM FACTS:\n${PLATFORM_FACTS}`,
 

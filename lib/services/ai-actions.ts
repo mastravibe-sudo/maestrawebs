@@ -5,6 +5,7 @@ import { ADDABLE_SECTION_TYPES, FONT_OPTIONS, SECTION_CATALOG, createSection } f
 import { createBlock } from "@/lib/services/site-blocks";
 import { patchStyle, sanitizeStyleValue, sectionTitle, type StyleKey } from "@/lib/services/site-style";
 import { normalizeHex } from "@/lib/utils/color";
+import { MAX_PAGES, createPage, findPage, getSections, setSections, slugify, uniqueSlug } from "@/lib/services/site-pages";
 import type { EditorState } from "@/app/components/customer/useEditorHistory";
 
 export type StylePatch = Partial<Record<StyleKey, string>>;
@@ -34,7 +35,10 @@ export type AiAction =
   | { type: "add_block"; sectionId: string; blockType: BlockType; content?: ContentPatch }
   | { type: "update_block"; sectionId: string; blockId: string; content: ContentPatch }
   | { type: "remove_block"; sectionId: string; blockId: string }
-  | { type: "replace_sections"; sections: AiSectionSpec[] };
+  | { type: "replace_sections"; sections: AiSectionSpec[] }
+  | { type: "add_page"; title: string; slug?: string; sections?: AiSectionSpec[] }
+  | { type: "rename_page"; slug: string; title?: string; newSlug?: string }
+  | { type: "remove_page"; slug: string };
 
 /** Text fields the AI may set on each block type. null means free text, an array lists the allowed values. */
 export const BLOCK_FIELDS: Record<BlockType, Record<string, readonly string[] | null>> = {
@@ -81,6 +85,7 @@ const THEME_FONT_KEYS: ThemeKey[] = ["fontHeading", "fontBody"];
 const MAX_ACTIONS = 30;
 const MAX_REPLACE_SECTIONS = 12;
 const MAX_BLOCKS_PER_SECTION = 6;
+const MAX_PAGE_SECTIONS = 8;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -183,6 +188,7 @@ function sanitizeSectionSpec(raw: unknown): AiSectionSpec | null {
 /** What the validator needs to know about the current site. */
 export interface AiActionContext {
   sections: Array<{ id: string; type: SectionType; blocks: Array<{ id: string; type: BlockType }> }>;
+  pages: Array<{ slug: string; title: string }>;
 }
 
 export function sanitizeActions(raw: unknown, ctx: AiActionContext): AiAction[] {
@@ -267,6 +273,36 @@ export function sanitizeActions(raw: unknown, ctx: AiActionContext): AiAction[] 
         if (target && block) out.push({ type: "remove_block", sectionId: target.id, blockId: block.id });
         break;
       }
+      case "add_page": {
+        const title = str(item.title, 40);
+        if (!title) break;
+        const sections: AiSectionSpec[] = [];
+        if (Array.isArray(item.sections)) {
+          for (const spec of item.sections.slice(0, MAX_PAGE_SECTIONS)) {
+            const clean = sanitizeSectionSpec(spec);
+            if (clean) sections.push(clean);
+          }
+        }
+        const slug = typeof item.slug === "string" ? slugify(item.slug) : "";
+        out.push({ type: "add_page", title, slug: slug || undefined, sections: sections.length > 0 ? sections : undefined });
+        break;
+      }
+      case "rename_page": {
+        const slug = typeof item.slug === "string" ? item.slug : "";
+        if (!ctx.pages.some((page) => page.slug === slug)) break;
+        const title = item.title === undefined ? undefined : (str(item.title, 40) ?? undefined);
+        const newSlug = typeof item.newSlug === "string" ? slugify(item.newSlug) || undefined : undefined;
+        if (!title && !newSlug) break;
+        out.push({ type: "rename_page", slug, title, newSlug });
+        break;
+      }
+      case "remove_page": {
+        const slug = typeof item.slug === "string" ? item.slug : "";
+        const index = ctx.pages.findIndex((page) => page.slug === slug);
+        // The first page is the home page and can never be removed.
+        if (index > 0) out.push({ type: "remove_page", slug });
+        break;
+      }
       case "replace_sections": {
         if (!Array.isArray(item.sections)) break;
         const sections: AiSectionSpec[] = [];
@@ -302,7 +338,13 @@ function buildSection(spec: AiSectionSpec): SiteSection {
   };
 }
 
-function mapSection(state: EditorState, id: string, update: (section: SiteSection) => SiteSection): EditorState {
+interface SectionsView {
+  name: string;
+  theme: SiteTheme;
+  sections: SiteSection[];
+}
+
+function mapSection(state: SectionsView, id: string, update: (section: SiteSection) => SiteSection): SectionsView {
   return { ...state, sections: state.sections.map((section) => (section.id === id ? update(section) : section)) };
 }
 
@@ -312,7 +354,7 @@ function insertAfter(sections: SiteSection[], section: SiteSection, afterId?: st
   return [...sections.slice(0, at), section, ...sections.slice(at)];
 }
 
-function applyOne(state: EditorState, action: AiAction): EditorState {
+function applySectionAction(state: SectionsView, action: AiAction): SectionsView {
   switch (action.type) {
     case "set_theme":
       return { ...state, theme: { ...state.theme, ...action.patch } as SiteTheme };
@@ -363,13 +405,44 @@ function applyOne(state: EditorState, action: AiAction): EditorState {
   }
 }
 
-/** Pure: returns the editor state after all actions. Unknown ids are skipped silently. */
-export function applyAiActions(state: EditorState, actions: AiAction[]): EditorState {
-  return actions.reduce(applyOne, state);
+function applyOne(state: EditorState, action: AiAction, activeSlug: string): EditorState {
+  switch (action.type) {
+    case "add_page": {
+      if (state.pages.length >= MAX_PAGES) return state;
+      const page = createPage(action.title, state.pages.map((p) => p.slug), (action.sections ?? []).map(buildSection), action.slug);
+      return { ...state, pages: [...state.pages, page] };
+    }
+    case "rename_page": {
+      const index = state.pages.findIndex((p) => p.slug === action.slug);
+      if (index < 0) return state;
+      const others = state.pages.filter((_, i) => i !== index).map((p) => p.slug);
+      // The home page keeps its address.
+      const slug = action.newSlug && index > 0 ? uniqueSlug(action.newSlug, others) : state.pages[index].slug;
+      const title = action.title ?? state.pages[index].title;
+      return { ...state, pages: state.pages.map((p, i) => (i === index ? { ...p, slug, title } : p)) };
+    }
+    case "remove_page": {
+      const index = state.pages.findIndex((p) => p.slug === action.slug);
+      if (index <= 0 || state.pages.length <= 1) return state;
+      return { ...state, pages: state.pages.filter((_, i) => i !== index) };
+    }
+    default: {
+      const page = findPage(state.pages, activeSlug);
+      if (!page) return state;
+      const next = applySectionAction({ name: state.name, theme: state.theme, sections: page.sections }, action);
+      if (next.name === state.name && next.theme === state.theme && next.sections === page.sections) return state;
+      return { name: next.name, theme: next.theme, pages: setSections(state.pages, activeSlug, next.sections) };
+    }
+  }
+}
+
+/** Pure: returns the editor state after all actions. Section actions apply to the active page. Unknown ids are skipped silently. */
+export function applyAiActions(state: EditorState, actions: AiAction[], activeSlug: string): EditorState {
+  return actions.reduce((current, action) => applyOne(current, action, activeSlug), state);
 }
 
 export function isDestructive(actions: AiAction[]): boolean {
-  return actions.some((action) => action.type === "replace_sections" || action.type === "remove_section");
+  return actions.some((action) => action.type === "replace_sections" || action.type === "remove_section" || action.type === "remove_page");
 }
 
 const THEME_LABELS: Record<string, string> = {
@@ -381,9 +454,10 @@ const THEME_LABELS: Record<string, string> = {
   fontBody: "body font",
 };
 
-export function describeAction(action: AiAction, state: EditorState): string {
+export function describeAction(action: AiAction, state: EditorState, activeSlug: string): string {
+  const pageLabel = (slug: string): string => state.pages.find((p) => p.slug === slug)?.title ?? "a page";
   const label = (id: string): string => {
-    const section = state.sections.find((s) => s.id === id);
+    const section = getSections(state.pages, activeSlug).find((s) => s.id === id);
     return section ? sectionTitle(section) : "a section";
   };
   const typeLabel = (type: SectionType): string => SECTION_CATALOG[type]?.label ?? type;
@@ -417,6 +491,12 @@ export function describeAction(action: AiAction, state: EditorState): string {
       return `Replace the whole page with ${action.sections.length} new sections: ${action.sections
         .map((s) => typeLabel(s.sectionType))
         .join(", ")}`;
+    case "add_page":
+      return `Add a new page "${action.title}"${action.sections ? ` with ${action.sections.length} section${action.sections.length === 1 ? "" : "s"}` : ""}`;
+    case "rename_page":
+      return `Rename page "${pageLabel(action.slug)}"${action.title ? ` to "${action.title}"` : ""}${action.newSlug && state.pages[0]?.slug !== action.slug ? ` (address /${action.newSlug})` : ""}`;
+    case "remove_page":
+      return `Delete the page "${pageLabel(action.slug)}" and everything on it`;
     default:
       return "Change the site";
   }
@@ -443,6 +523,8 @@ export interface AiStateSummary {
   name: string;
   theme: Record<string, string>;
   sections: AiSummarySection[];
+  pages: Array<{ slug: string; title: string }>;
+  activePage: string;
 }
 
 const SUMMARY_VALUE_MAX = 100;
@@ -460,7 +542,7 @@ function summarizeContent(content: Record<string, unknown>): Record<string, stri
   return out;
 }
 
-export function summarizeState(state: EditorState): AiStateSummary {
+export function summarizeState(state: EditorState, activeSlug: string): AiStateSummary {
   const theme: Record<string, string> = {};
   for (const key of SUMMARY_THEME_KEYS) {
     const value = (state.theme as unknown as Record<string, unknown>)[key];
@@ -470,7 +552,9 @@ export function summarizeState(state: EditorState): AiStateSummary {
   return {
     name: state.name,
     theme,
-    sections: state.sections.slice(0, SUMMARY_SECTIONS_MAX).map((section) => ({
+    pages: state.pages.map((page) => ({ slug: page.slug, title: page.title })),
+    activePage: activeSlug,
+    sections: getSections(state.pages, activeSlug).slice(0, SUMMARY_SECTIONS_MAX).map((section) => ({
       id: section.id,
       type: section.type,
       name: section.name,
@@ -527,5 +611,14 @@ export function parseStateSummary(raw: unknown): AiStateSummary | null {
     }
   }
 
-  return { name: typeof raw.name === "string" ? raw.name.slice(0, 60) : "", theme, sections };
+  const pages: Array<{ slug: string; title: string }> = [];
+  if (Array.isArray(raw.pages)) {
+    for (const page of raw.pages.slice(0, 30)) {
+      if (!isRecord(page) || typeof page.slug !== "string") continue;
+      pages.push({ slug: page.slug.slice(0, 60), title: typeof page.title === "string" ? page.title.slice(0, 60) : page.slug });
+    }
+  }
+  const activePage = typeof raw.activePage === "string" ? raw.activePage.slice(0, 60) : (pages[0]?.slug ?? "home");
+
+  return { name: typeof raw.name === "string" ? raw.name.slice(0, 60) : "", theme, sections, pages, activePage };
 }

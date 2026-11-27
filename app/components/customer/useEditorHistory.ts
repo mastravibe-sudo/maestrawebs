@@ -2,12 +2,12 @@
 "use client";
 
 import { useCallback, useState } from "react";
-import type { SiteSection, SiteTheme } from "@/types/sites";
+import type { SitePage, SiteTheme } from "@/types/sites";
 
 export interface EditorState {
   name: string;
   theme: SiteTheme;
-  sections: SiteSection[];
+  pages: SitePage[];
 }
 
 interface History {

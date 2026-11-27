@@ -11,6 +11,7 @@ import type { AiAssistant } from "@/app/components/customer/editor/useAiAssistan
 interface AiPanelProps {
   ai: AiAssistant;
   editorState: EditorState;
+  activePage?: string;
 }
 
 const SUGGESTIONS = [
@@ -22,7 +23,7 @@ const SUGGESTIONS = [
   "How do I add a gallery?",
 ];
 
-export default function AiPanel({ ai, editorState }: AiPanelProps) {
+export default function AiPanel({ ai, editorState, activePage }: AiPanelProps) {
   const { messages, loading, usage, send, apply, discard, clear } = ai;
   const [input, setInput] = useState("");
   const endRef = useRef<HTMLDivElement>(null);
@@ -103,7 +104,7 @@ export default function AiPanel({ ai, editorState }: AiPanelProps) {
                       {message.actions.map((action, index) => (
                         <li key={index} className="flex gap-2">
                           <span className="text-[#A78BFA]">•</span>
-                          {describeAction(action, editorState)}
+                          {describeAction(action, editorState, activePage ?? editorState.pages[0]?.slug ?? "home")}
                         </li>
                       ))}
                     </ul>

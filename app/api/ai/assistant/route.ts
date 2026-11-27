@@ -123,6 +123,7 @@ export async function POST(request: Request) {
   let reply = typeof parsed?.reply === "string" ? parsed.reply.trim().slice(0, 1500) : "";
   let actions: AiAction[] = parsed
     ? sanitizeActions(parsed.actions, {
+        pages: summary.pages,
         sections: summary.sections.map((section) => ({
           id: section.id,
           type: section.type,

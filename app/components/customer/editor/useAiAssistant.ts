@@ -26,6 +26,7 @@ interface Options {
   siteId: string;
   getState: () => EditorState | null;
   getSelectedId: () => string | null;
+  getActiveSlug: () => string;
   onApply: (actions: AiAction[]) => void;
 }
 
@@ -53,7 +54,7 @@ export function useAiAssistant(options: Options) {
 
   const send = useCallback(async (text: string) => {
     const message = text.trim();
-    const { siteId, getState, getSelectedId } = optionsRef.current;
+    const { siteId, getState, getSelectedId, getActiveSlug } = optionsRef.current;
     const state = getState();
     if (!message || !state || busyRef.current) return;
 
@@ -81,7 +82,7 @@ export function useAiAssistant(options: Options) {
           message,
           history,
           selectedId: getSelectedId(),
-          state: summarizeState(state),
+          state: summarizeState(state, getActiveSlug()),
         }),
         signal: controller.signal,
       });

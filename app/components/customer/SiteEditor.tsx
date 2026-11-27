@@ -25,6 +25,7 @@ import {
   Copy,
   Eye,
   EyeOff,
+  FileText,
   Layers,
   Monitor,
   Palette,
@@ -47,6 +48,8 @@ import {
   sectionSummary,
 } from "@/lib/services/site-sections";
 import { cloneBlock, createBlock } from "@/lib/services/site-blocks";
+import { MAX_PAGES, createPage, ensurePages, findPage, getSections, setSections } from "@/lib/services/site-pages";
+import PagesPanel from "@/app/components/customer/editor/PagesPanel";
 import {
   MAX_EXTRA_COLORS,
   applyStyleChange,
@@ -77,7 +80,7 @@ interface SiteEditorProps {
 }
 
 type DeviceKey = "desktop" | "tablet" | "mobile";
-type PanelKey = "sections" | "design" | "ai";
+type PanelKey = "sections" | "pages" | "design" | "ai";
 type SubTab = "content" | "style" | "blocks";
 
 const DEVICES: Array<{ key: DeviceKey; label: string; width: string; Icon: LucideIcon }> = [
@@ -88,8 +91,9 @@ const DEVICES: Array<{ key: DeviceKey; label: string; width: string; Icon: Lucid
 
 const PANELS: Array<{ key: PanelKey; label: string; Icon: LucideIcon }> = [
   { key: "sections", label: "Sections", Icon: Layers },
-  { key: "design", label: "Design and colors", Icon: Palette },
-  { key: "ai", label: "AI Assistant", Icon: Sparkles },
+  { key: "pages", label: "Pages", Icon: FileText },
+  { key: "design", label: "Design", Icon: Palette },
+  { key: "ai", label: "AI", Icon: Sparkles },
 ];
 
 export default function SiteEditor({ siteId }: SiteEditorProps) {
@@ -101,6 +105,7 @@ export default function SiteEditor({ siteId }: SiteEditorProps) {
   const [saved, setSaved] = useState<EditorState | null>(null);
   const [device, setDevice] = useState<DeviceKey>("desktop");
   const [panel, setPanel] = useState<PanelKey>("sections");
+  const [activeSlug, setActiveSlug] = useState<string>("home");
   const [subTab, setSubTab] = useState<SubTab>("content");
   const [openId, setOpenId] = useState<string | null>(null);
   const [showPicker, setShowPicker] = useState(false);
@@ -120,22 +125,35 @@ export default function SiteEditor({ siteId }: SiteEditorProps) {
 
   const stateRef = useRef<EditorState | null>(null);
   const openIdRef = useRef<string | null>(null);
+  const activeSlugRef = useRef<string>("home");
   useEffect(() => {
     stateRef.current = state;
     openIdRef.current = openId;
+    activeSlugRef.current = activeSlug;
   });
 
   const ai = useAiAssistant({
     siteId,
     getState: () => stateRef.current,
     getSelectedId: () => openIdRef.current,
-    onApply: (actions) => commit((cur) => applyAiActions(cur, actions)),
+    getActiveSlug: () => activeSlugRef.current,
+    onApply: (actions) => commit((cur) => applyAiActions(cur, actions, activeSlugRef.current)),
   });
 
   const aiPreview = useMemo<EditorState | null>(() => {
     if (!state || !ai.pending) return null;
-    return applyAiActions(state, ai.pending);
-  }, [state, ai.pending]);
+    return applyAiActions(state, ai.pending, activeSlug);
+  }, [state, ai.pending, activeSlug]);
+
+  const sections = useMemo<SiteSection[]>(() => (state ? getSections(state.pages, activeSlug) : []), [state, activeSlug]);
+
+  // If the active page disappears (deleted, or undone), fall back to the first page.
+  useEffect(() => {
+    if (state && !state.pages.some((p) => p.slug === activeSlug)) {
+      setActiveSlug(state.pages[0]?.slug ?? "home");
+      setOpenId(null);
+    }
+  }, [state, activeSlug]);
 
   const load = useCallback(async () => {
     try {
@@ -157,13 +175,14 @@ export default function SiteEditor({ siteId }: SiteEditorProps) {
       const initial: EditorState = {
         name: found.name,
         theme: found.theme,
-        sections: found.draft_content.pages[0]?.sections ?? [],
+        pages: ensurePages(found.draft_content.pages),
       };
 
       setSite(found);
       reset(initial);
       setSaved(initial);
-      setOpenId(initial.sections[0]?.id ?? null);
+      setActiveSlug(initial.pages[0].slug);
+      setOpenId(getSections(initial.pages, initial.pages[0].slug)[0]?.id ?? null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load the site.");
     } finally {
@@ -203,14 +222,53 @@ export default function SiteEditor({ siteId }: SiteEditorProps) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [undo, redo]);
 
+  const mapActive = (cur: EditorState, update: (list: SiteSection[]) => SiteSection[]): EditorState => ({
+    ...cur,
+    pages: setSections(cur.pages, activeSlug, update(getSections(cur.pages, activeSlug))),
+  });
+
   const patchSection = (sectionId: string, update: (section: SiteSection) => SiteSection, key?: string) => {
-    commit(
-      (cur) => ({
-        ...cur,
-        sections: cur.sections.map((s) => (s.id === sectionId ? update(s) : s)),
-      }),
-      key
-    );
+    commit((cur) => mapActive(cur, (list) => list.map((s) => (s.id === sectionId ? update(s) : s))), key);
+  };
+
+  const switchPage = (slug: string) => {
+    if (!state || slug === activeSlug) return;
+    setActiveSlug(slug);
+    setOpenId(getSections(state.pages, slug)[0]?.id ?? null);
+    setSubTab("content");
+  };
+
+  const addPage = (title: string) => {
+    if (!state || state.pages.length >= MAX_PAGES) return;
+    const page = createPage(title, state.pages.map((p) => p.slug));
+    commit((cur) => ({ ...cur, pages: [...cur.pages, page] }));
+    setActiveSlug(page.slug);
+    setOpenId(null);
+    setSubTab("content");
+  };
+
+  const renamePage = (slug: string, title: string) => {
+    commit((cur) => ({ ...cur, pages: cur.pages.map((p) => (p.slug === slug ? { ...p, title } : p)) }), `page-title:${slug}`);
+  };
+
+  const duplicatePage = (slug: string) => {
+    if (!state || state.pages.length >= MAX_PAGES) return;
+    const source = findPage(state.pages, slug);
+    if (!source) return;
+    const page = createPage(`${source.title} copy`, state.pages.map((p) => p.slug), source.sections.map((s) => cloneSection(s)));
+    commit((cur) => ({ ...cur, pages: [...cur.pages, page] }));
+    setActiveSlug(page.slug);
+    setOpenId(null);
+  };
+
+  const deletePage = (slug: string) => {
+    if (!state || state.pages.length <= 1 || state.pages[0].slug === slug) return;
+    if (!confirm("Delete this page and all its sections?")) return;
+    commit((cur) => ({ ...cur, pages: cur.pages.filter((p) => p.slug !== slug) }));
+    if (activeSlug === slug) {
+      setActiveSlug(state.pages[0].slug);
+      setOpenId(null);
+    }
   };
 
   const changeName = (value: string) => {
@@ -284,26 +342,23 @@ export default function SiteEditor({ siteId }: SiteEditorProps) {
 
   const duplicateSection = (sectionId: string) => {
     if (!state) return;
-    const index = state.sections.findIndex((s) => s.id === sectionId);
+    const index = sections.findIndex((s) => s.id === sectionId);
     if (index < 0) return;
-    const copy = cloneSection(state.sections[index]);
-    commit((cur) => ({
-      ...cur,
-      sections: [...cur.sections.slice(0, index + 1), copy, ...cur.sections.slice(index + 1)],
-    }));
+    const copy = cloneSection(sections[index]);
+    commit((cur) => mapActive(cur, (list) => [...list.slice(0, index + 1), copy, ...list.slice(index + 1)]));
     setSubTab("content");
     setOpenId(copy.id);
   };
 
   const removeSection = (sectionId: string) => {
     if (!confirm("Delete this section?")) return;
-    commit((cur) => ({ ...cur, sections: cur.sections.filter((s) => s.id !== sectionId) }));
+    commit((cur) => mapActive(cur, (list) => list.filter((s) => s.id !== sectionId)));
     if (openId === sectionId) setOpenId(null);
   };
 
   const addSection = (type: SectionType) => {
     const section = createSection(type);
-    commit((cur) => ({ ...cur, sections: [...cur.sections, section] }));
+    commit((cur) => mapActive(cur, (list) => [...list, section]));
     setSubTab("content");
     setOpenId(section.id);
     setShowPicker(false);
@@ -319,10 +374,11 @@ export default function SiteEditor({ siteId }: SiteEditorProps) {
     const { active, over } = event;
     if (!over || active.id === over.id) return;
     commit((cur) => {
-      const from = cur.sections.findIndex((s) => s.id === active.id);
-      const to = cur.sections.findIndex((s) => s.id === over.id);
+      const list = getSections(cur.pages, activeSlug);
+      const from = list.findIndex((s) => s.id === active.id);
+      const to = list.findIndex((s) => s.id === over.id);
       if (from < 0 || to < 0) return cur;
-      return { ...cur, sections: arrayMove(cur.sections, from, to) };
+      return { ...cur, pages: setSections(cur.pages, activeSlug, arrayMove(list, from, to)) };
     });
   };
 
@@ -388,11 +444,7 @@ export default function SiteEditor({ siteId }: SiteEditorProps) {
     try {
       const snapshot = state;
       const base = site.draft_content;
-      const firstPage = base.pages[0] ?? { slug: "home", title: "Home", sections: [] };
-      const content = {
-        ...base,
-        pages: [{ ...firstPage, sections: snapshot.sections }, ...base.pages.slice(1)],
-      };
+      const content = { ...base, pages: snapshot.pages };
 
       await updateSiteDraft(supabase, site.id, {
         name: snapshot.name.trim(),
@@ -493,6 +545,21 @@ export default function SiteEditor({ siteId }: SiteEditorProps) {
 
       <div className="grid lg:grid-cols-[480px_1fr] gap-6 p-6">
         <div className="space-y-5 min-w-0">
+          <div className="flex items-center gap-2">
+            <span className="text-sm text-gray-400">Page</span>
+            <select
+              value={activeSlug}
+              onChange={(event) => switchPage(event.target.value)}
+              className="flex-1 rounded-lg border border-gray-800 bg-white/5 px-3 py-2 text-sm font-medium outline-none focus:border-purple-500"
+            >
+              {state.pages.map((page) => (
+                <option key={page.slug} value={page.slug} className="bg-[#1a1a1a]">
+                  {page.title || page.slug}
+                </option>
+              ))}
+            </select>
+          </div>
+
           <div className="flex gap-1 bg-white/5 rounded-xl p-1">
             {PANELS.map(({ key, label, Icon }) => (
               <button
@@ -508,6 +575,19 @@ export default function SiteEditor({ siteId }: SiteEditorProps) {
               </button>
             ))}
           </div>
+
+          {panel === "pages" && (
+            <PagesPanel
+              pages={state.pages}
+              activeSlug={activeSlug}
+              maxPages={MAX_PAGES}
+              onSwitch={switchPage}
+              onAdd={addPage}
+              onRename={renamePage}
+              onDuplicate={duplicatePage}
+              onDelete={deletePage}
+            />
+          )}
 
           {panel === "design" && (
             <ThemePanel
@@ -525,7 +605,7 @@ export default function SiteEditor({ siteId }: SiteEditorProps) {
 
           {panel === "ai" && (
             <div className="h-[72vh] rounded-2xl border border-gray-800 bg-[#15151A] p-3">
-              <AiPanel ai={ai} editorState={state} />
+              <AiPanel ai={ai} editorState={state} activePage={activeSlug} />
             </div>
           )}
 
@@ -537,7 +617,7 @@ export default function SiteEditor({ siteId }: SiteEditorProps) {
               </div>
 
               <div className="flex items-center justify-between">
-                <h3 className="text-lg font-bold">Page sections ({state.sections.length})</h3>
+                <h3 className="text-lg font-bold">Page sections ({sections.length})</h3>
                 <button
                   type="button"
                   onClick={() => setShowPicker(true)}
@@ -548,7 +628,7 @@ export default function SiteEditor({ siteId }: SiteEditorProps) {
                 </button>
               </div>
 
-              {state.sections.length === 0 && (
+              {sections.length === 0 && (
                 <div className="rounded-2xl border border-dashed border-gray-700 p-10 text-center">
                   <p className="font-semibold mb-1">Your page is empty</p>
                   <p className="text-sm text-gray-400">Add your first section to start building.</p>
@@ -563,9 +643,9 @@ export default function SiteEditor({ siteId }: SiteEditorProps) {
                 onDragEnd={handleSectionDragEnd}
                 onDragCancel={() => setDraggingId(null)}
               >
-                <SortableContext items={state.sections.map((s) => s.id)} strategy={verticalListSortingStrategy}>
+                <SortableContext items={sections.map((s) => s.id)} strategy={verticalListSortingStrategy}>
                   <div className="space-y-3">
-                    {state.sections.map((section) => {
+                    {sections.map((section) => {
                       const definition = SECTION_CATALOG[section.type];
                       if (!definition) return null;
                       const Icon = SECTION_ICONS[section.type];
@@ -718,7 +798,7 @@ export default function SiteEditor({ siteId }: SiteEditorProps) {
                 </SortableContext>
               </DndContext>
 
-              {state.sections.length > 0 && (
+              {sections.length > 0 && (
                 <button
                   type="button"
                   onClick={() => setShowPicker(true)}
@@ -756,7 +836,7 @@ export default function SiteEditor({ siteId }: SiteEditorProps) {
                 <SitePreview
                   siteName={(aiPreview ?? state).name || site.name}
                   theme={(aiPreview ?? state).theme}
-                  sections={(aiPreview ?? state).sections}
+                  sections={getSections((aiPreview ?? state).pages, activeSlug)}
                   editing
                 />
               </div>
