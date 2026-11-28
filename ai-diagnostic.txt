@@ -1,0 +1,296 @@
+===== SUPABASE SERVER =====
+// path: lib/supabase/server.ts
+import { createServerClient } from "@supabase/ssr";
+import { cookies } from "next/headers";
+import type { Database } from "@/types/database";
+
+export async function createClient() {
+  const cookieStore = await cookies();
+
+  return createServerClient<Database>(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!,
+    {
+      cookies: {
+        getAll() {
+          return cookieStore.getAll();
+        },
+        setAll(cookiesToSet) {
+          try {
+            cookiesToSet.forEach(({ name, value, options }) =>
+              cookieStore.set(name, value, options)
+            );
+          } catch {
+            // setAll called from a Server Component — safe to ignore
+            // as long as middleware is refreshing sessions.
+          }
+        },
+      },
+    }
+  );
+}
+===== AI PROVIDER =====
+// path: lib/ai/provider.ts
+import "server-only";
+import { GroqError, groqChatDetailed } from "@/lib/ai/groq";
+
+export type AiProviderName = "cloudflare" | "groq";
+export type AiTier = "fast" | "smart";
+
+export interface AiMessage {
+  role: "system" | "user" | "assistant";
+  content: string;
+}
+
+export interface AiOptions {
+  json?: boolean;
+  temperature?: number;
+  maxTokens?: number;
+  tier?: AiTier;
+  timeoutMs?: number;
+}
+
+export interface AiUsage {
+  provider: AiProviderName;
+  model: string;
+  promptTokens: number | null;
+  completionTokens: number | null;
+  /** Only set when the provider reports it. Never estimated. */
+  neurons: number | null;
+}
+
+export interface AiResult {
+  text: string;
+  usage: AiUsage;
+}
+
+export class AiError extends Error {
+  status: number;
+  provider: AiProviderName | null;
+  model: string | null;
+  /** True only for temporary technical failures (timeout, network, 429, 5xx). */
+  retryable: boolean;
+
+  constructor(message: string, status: number, provider: AiProviderName | null = null, model: string | null = null) {
+    super(message);
+    this.name = "AiError";
+    this.status = status;
+    this.provider = provider;
+    this.model = model;
+    this.retryable = status === 429 || status >= 500;
+  }
+}
+
+const DEFAULT_CF_FAST = "@cf/meta/llama-3.1-8b-fast-v2";
+const DEFAULT_CF_SMART = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+
+const num = (value: unknown): number | null => (typeof value === "number" && Number.isFinite(value) ? value : null);
+
+function cloudflareConfigured(): boolean {
+  return Boolean(process.env.CLOUDFLARE_ACCOUNT_ID && process.env.CLOUDFLARE_API_TOKEN);
+}
+
+function groqConfigured(): boolean {
+  return Boolean(process.env.GROQ_API_KEY);
+}
+
+/**
+ * AI_PROVIDER = "auto" (default): Cloudflare first, Groq only after a retryable Cloudflare failure.
+ * AI_PROVIDER = "cloudflare": Cloudflare only.  AI_PROVIDER = "groq": Groq only.
+ */
+export function providerOrder(): AiProviderName[] {
+  const setting = (process.env.AI_PROVIDER ?? "auto").toLowerCase();
+  if (setting === "groq") return groqConfigured() ? ["groq"] : [];
+  if (setting === "cloudflare") return cloudflareConfigured() ? ["cloudflare"] : [];
+  const order: AiProviderName[] = [];
+  if (cloudflareConfigured()) order.push("cloudflare");
+  if (groqConfigured()) order.push("groq");
+  return order;
+}
+
+/** Big design requests use the stronger model; small edits use the cheap one. */
+export function pickTier(message: string): AiTier {
+  const text = message.toLowerCase();
+  if (text.length > 220) return "smart";
+  if (/(create|build|make|generate|design|banao|bnao|bana do|banado).{0,40}(website|web site|\bsite\b|pages?\b|homepage|landing)/.test(text)) return "smart";
+  if (/(redesign|re-design|professional|luxury|premium|poori website|puri website|full website)/.test(text)) return "smart";
+  return "fast";
+}
+
+async function callCloudflare(messages: AiMessage[], options: AiOptions): Promise<AiResult> {
+  const accountId = process.env.CLOUDFLARE_ACCOUNT_ID as string;
+  const token = process.env.CLOUDFLARE_API_TOKEN as string;
+  const tier = options.tier ?? "fast";
+  const model =
+    tier === "smart"
+      ? (process.env.CF_MODEL_SMART ?? DEFAULT_CF_SMART)
+      : (process.env.CF_MODEL_FAST ?? DEFAULT_CF_FAST);
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? (tier === "smart" ? 45000 : 25000));
+
+  try {
+    const res = await fetch(`https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/${model}`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        messages,
+        temperature: options.temperature ?? 0.4,
+        max_tokens: options.maxTokens ?? 2048,
+        ...(options.json ? { response_format: { type: "json_object" } } : {}),
+      }),
+      signal: controller.signal,
+    });
+
+    const data: unknown = await res.json().catch(() => null);
+    const envelope = (typeof data === "object" && data !== null ? data : {}) as Record<string, unknown>;
+
+    if (!res.ok || envelope.success === false) {
+      console.error(`Cloudflare AI response ${res.status}:`, JSON.stringify(envelope.errors ?? envelope).slice(0, 400));
+      throw new AiError(`Cloudflare AI request failed (${res.status})`, res.status || 502, "cloudflare", model);
+    }
+
+    const result = (envelope.result ?? {}) as Record<string, unknown>;
+    const choices = Array.isArray(result.choices) ? (result.choices as Array<Record<string, unknown>>) : [];
+    const message = (choices[0]?.message ?? {}) as Record<string, unknown>;
+
+    let text = typeof message.content === "string" ? message.content : "";
+    if (!text && typeof result.response === "string") text = result.response;
+    if (!text && typeof result.response === "object" && result.response !== null) text = JSON.stringify(result.response);
+    if (!text.trim()) throw new AiError("Cloudflare AI returned an empty answer", 502, "cloudflare", model);
+
+    const usage = (result.usage ?? {}) as Record<string, unknown>;
+    return {
+      text,
+      usage: {
+        provider: "cloudflare",
+        model,
+        promptTokens: num(usage.prompt_tokens),
+        completionTokens: num(usage.completion_tokens),
+        neurons: num(usage.neurons),
+      },
+    };
+  } catch (err) {
+    if (err instanceof AiError) throw err;
+    if (err instanceof Error && err.name === "AbortError") throw new AiError("Cloudflare AI timed out", 504, "cloudflare", model);
+    throw new AiError("Could not reach Cloudflare AI", 502, "cloudflare", model);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function callGroq(messages: AiMessage[], options: AiOptions): Promise<AiResult> {
+  const model = process.env.GROQ_MODEL ?? undefined;
+  try {
+    const result = await groqChatDetailed(messages, {
+      json: options.json,
+      temperature: options.temperature,
+      maxTokens: options.maxTokens,
+      timeoutMs: options.timeoutMs,
+    });
+    if (!result.text.trim()) throw new AiError("Groq returned an empty answer", 502, "groq", result.model);
+    return {
+      text: result.text,
+      usage: {
+        provider: "groq",
+        model: result.model,
+        promptTokens: result.promptTokens,
+        completionTokens: result.completionTokens,
+        neurons: null,
+      },
+    };
+  } catch (err) {
+    if (err instanceof AiError) throw err;
+    if (err instanceof GroqError) throw new AiError(err.message, err.status, "groq", model ?? null);
+    throw new AiError("Groq request failed", 502, "groq", model ?? null);
+  }
+}
+
+/**
+ * One call = at most one successful provider answer.
+ * Authentication, bad-request and not-found errors are never retried and never fall back.
+ */
+export async function aiChat(messages: AiMessage[], options: AiOptions = {}): Promise<AiResult> {
+  const order = providerOrder();
+  if (order.length === 0) throw new AiError("No AI provider is configured", 500);
+
+  let lastError: AiError | null = null;
+  for (const provider of order) {
+    try {
+      return provider === "cloudflare" ? await callCloudflare(messages, options) : await callGroq(messages, options);
+    } catch (err) {
+      const error = err instanceof AiError ? err : new AiError("AI request failed", 502, provider);
+      lastError = error;
+      if (!error.retryable) throw error;
+    }
+  }
+  throw lastError ?? new AiError("AI request failed", 502);
+}
+===== HONEST REPLY =====
+// path: lib/ai/honest-reply.ts
+import type { AiAction, RejectedAction } from "@/lib/services/ai-actions";
+
+interface HonestReplyInput {
+  /** The model's own text. Only trusted as a short introduction. */
+  reply: string;
+  /** Actions that passed validation. */
+  actions: AiAction[];
+  /** Actions that were dropped, with the reason. */
+  rejected: RejectedAction[];
+  userMessage: string;
+}
+
+const MEDIA_NOUN = /\b(images?|photos?|pictures?|pics?|logos?|tasveer\w*|tasweer\w*)\b/i;
+const PAGE_NOUN = /\bpages?\b/i;
+const SECTION_NOUN = /\bsections?\b/i;
+const CLAIM_EN = /\b(added|created|inserted|included|generated|built|placed|attached|put|set|designed|has been|have been|is now|are now)\b/i;
+const CLAIM_UR = /\b(?:add|shamil|bana|laga|rakh|set|dal|daal)\w*\s+(?:kar\s+)?(?:diy[ae]|dee|di)\b|\b(?:ho\s+gay[ae]|lag\s+gay[ae])\b/i;
+
+const PAGE_ACTIONS: AiAction["type"][] = ["add_page", "rename_page", "remove_page"];
+const SECTION_ACTIONS: AiAction["type"][] = [
+  "add_section",
+  "update_section",
+  "remove_section",
+  "move_section",
+  "replace_sections",
+  "apply_preset",
+];
+
+function has(actions: AiAction[], types: AiAction["type"][]): boolean {
+  return actions.some((action) => types.includes(action.type));
+}
+
+/**
+ * The model writes its reply before the actions are checked, so it can claim things that did not happen.
+ * This removes sentences that claim images, pages or sections the valid actions do not contain,
+ * and adds what was really skipped.
+ */
+export function honestReply({ reply, actions, rejected, userMessage }: HonestReplyInput): string {
+  const sentences = reply.split(/(?<=[.!?\u06D4])\s+/).filter((sentence) => sentence.trim().length > 0);
+
+  const kept = sentences.filter((sentence) => {
+    const claims = CLAIM_EN.test(sentence) || CLAIM_UR.test(sentence);
+    if (!claims) return true;
+    if (MEDIA_NOUN.test(sentence)) return false; // the assistant cannot add images or logos at all
+    if (PAGE_NOUN.test(sentence) && !has(actions, PAGE_ACTIONS)) return false;
+    if (SECTION_NOUN.test(sentence) && !has(actions, SECTION_ACTIONS)) return false;
+    return true;
+  });
+
+  let text = kept.join(" ").trim();
+  if (!text) text = actions.length > 0 ? "Here are the changes I suggest." : "I did not make any change.";
+
+  if (rejected.length > 0) {
+    const list = rejected
+      .slice(0, 4)
+      .map((item) => `${item.type.replace(/_/g, " ")} (${item.reason})`)
+      .join("; ");
+    text += `\n\nNot applied: ${list}.`;
+  }
+
+  if (MEDIA_NOUN.test(userMessage) && !/upload/i.test(text)) {
+    text += "\n\nI cannot add images or logos yet. You can upload your own with the image picker.";
+  }
+
+  return text;
+}
