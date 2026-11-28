@@ -58,6 +58,8 @@ export interface SectionStyle {
   maxWidth?: string;
   minHeight?: string;
   verticalAlign?: string;
+  /** Background image of a section (set from the editor, never by the AI). */
+  bgImage?: string;
 }
 
 export interface SiteSection {
@@ -94,6 +96,8 @@ export interface SiteTheme {
   fontHeading: string;
   fontBody: string;
   palette?: ExtraColor[];
+  /** Id of the design preset applied by the AI. Used to style newly added sections the same way. */
+  preset?: string;
 }
 
 export interface Template {

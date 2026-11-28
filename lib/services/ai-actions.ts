@@ -5,6 +5,7 @@ import { ADDABLE_SECTION_TYPES, FONT_OPTIONS, SECTION_CATALOG, createSection } f
 import { createBlock } from "@/lib/services/site-blocks";
 import { patchStyle, sanitizeStyleValue, sectionTitle, type StyleKey } from "@/lib/services/site-style";
 import { normalizeHex } from "@/lib/utils/color";
+import { applyPresetTheme, applyPresetToPages, getPreset } from "@/lib/services/design-presets";
 import { MAX_PAGES, createPage, findPage, getSections, setSections, slugify, uniqueSlug } from "@/lib/services/site-pages";
 import type { EditorState } from "@/app/components/customer/useEditorHistory";
 
@@ -38,7 +39,8 @@ export type AiAction =
   | { type: "replace_sections"; sections: AiSectionSpec[] }
   | { type: "add_page"; title: string; slug?: string; sections?: AiSectionSpec[] }
   | { type: "rename_page"; slug: string; title?: string; newSlug?: string }
-  | { type: "remove_page"; slug: string };
+  | { type: "remove_page"; slug: string }
+  | { type: "apply_preset"; presetId: string };
 
 /** Text fields the AI may set on each block type. null means free text, an array lists the allowed values. */
 export const BLOCK_FIELDS: Record<BlockType, Record<string, readonly string[] | null>> = {
@@ -273,6 +275,11 @@ export function sanitizeActions(raw: unknown, ctx: AiActionContext): AiAction[] 
         if (target && block) out.push({ type: "remove_block", sectionId: target.id, blockId: block.id });
         break;
       }
+      case "apply_preset": {
+        const presetId = typeof item.presetId === "string" ? item.presetId : "";
+        if (getPreset(presetId) && !out.some((a) => a.type === "apply_preset")) out.push({ type: "apply_preset", presetId });
+        break;
+      }
       case "add_page": {
         const title = str(item.title, 40);
         if (!title) break;
@@ -407,6 +414,8 @@ function applySectionAction(state: SectionsView, action: AiAction): SectionsView
 
 function applyOne(state: EditorState, action: AiAction, activeSlug: string): EditorState {
   switch (action.type) {
+    case "apply_preset":
+      return state; // applied once, after all other actions (see applyAiActions)
     case "add_page": {
       if (state.pages.length >= MAX_PAGES) return state;
       const page = createPage(action.title, state.pages.map((p) => p.slug), (action.sections ?? []).map(buildSection), action.slug);
@@ -438,7 +447,21 @@ function applyOne(state: EditorState, action: AiAction, activeSlug: string): Edi
 
 /** Pure: returns the editor state after all actions. Section actions apply to the active page. Unknown ids are skipped silently. */
 export function applyAiActions(state: EditorState, actions: AiAction[], activeSlug: string): EditorState {
-  return actions.reduce((current, action) => applyOne(current, action, activeSlug), state);
+  const presetAction = actions.find((a) => a.type === "apply_preset");
+  const rest = actions.filter((a) => a.type !== "apply_preset");
+  const next = rest.reduce((current, action) => applyOne(current, action, activeSlug), state);
+
+  // A fresh preset restyles everything. An earlier preset only styles sections that have no style yet,
+  // so sections added later match the rest of the site.
+  const presetId = presetAction && presetAction.type === "apply_preset" ? presetAction.presetId : next.theme.preset;
+  const preset = presetId ? getPreset(presetId) : undefined;
+  if (!preset) return next;
+  const fresh = Boolean(presetAction);
+  return {
+    ...next,
+    theme: fresh ? applyPresetTheme(next.theme, preset) : next.theme,
+    pages: applyPresetToPages(next.pages, preset, !fresh),
+  };
 }
 
 export function isDestructive(actions: AiAction[]): boolean {
@@ -495,6 +518,8 @@ export function describeAction(action: AiAction, state: EditorState, activeSlug:
       return `Add a new page "${action.title}"${action.sections ? ` with ${action.sections.length} section${action.sections.length === 1 ? "" : "s"}` : ""}`;
     case "rename_page":
       return `Rename page "${pageLabel(action.slug)}"${action.title ? ` to "${action.title}"` : ""}${action.newSlug && state.pages[0]?.slug !== action.slug ? ` (address /${action.newSlug})` : ""}`;
+    case "apply_preset":
+      return `Apply the "${getPreset(action.presetId)?.label ?? action.presetId}" design (colors, fonts and section backgrounds)`;
     case "remove_page":
       return `Delete the page "${pageLabel(action.slug)}" and everything on it`;
     default:

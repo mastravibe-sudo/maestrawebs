@@ -1,6 +1,6 @@
 // path: lib/services/site-theme.ts
 import type { ExtraColor, SectionStyle, SiteTheme } from "@/types/sites";
-import { newId } from "@/lib/services/site-sections";
+import { FONT_OPTIONS, newId } from "@/lib/services/site-sections";
 import { GRADIENT_DIRECTIONS } from "@/lib/services/site-style";
 import { contrastRatio, mixColors, normalizeHex, readableOn } from "@/lib/utils/color";
 
@@ -73,21 +73,55 @@ export function sectionBackground(style: SectionStyle | undefined): string | und
   return to ? `linear-gradient(${direction}, ${from}, ${to})` : from;
 }
 
-/** Returns the theme a single section should use, including its own color overrides. */
-export function resolveSectionTheme(theme: SiteTheme, style: SectionStyle | undefined): SiteTheme {
+/**
+ * Makes sure titles and body text can be read on the page background.
+ * A pale title on a pale page (or the reverse) is corrected instead of being shown unreadable.
+ * Returns the same object when nothing needs fixing.
+ */
+export function ensureReadableTheme(theme: SiteTheme): SiteTheme {
+  const bg = normalizeHex(theme.backgroundColor);
+  if (!bg) return theme;
+
+  let textColor = theme.textColor;
+  const text = normalizeHex(textColor);
+  if (!text || contrastRatio(text, bg) < 4) textColor = readableOn(bg);
+
+  let secondaryColor = theme.secondaryColor;
+  const secondary = normalizeHex(secondaryColor);
+  if (!secondary || contrastRatio(secondary, bg) < 3) {
+    const primary = normalizeHex(theme.primaryColor);
+    secondaryColor = primary && contrastRatio(primary, bg) >= 3 ? primary : readableOn(bg);
+  }
+
+  return textColor === theme.textColor && secondaryColor === theme.secondaryColor
+    ? theme
+    : { ...theme, textColor, secondaryColor };
+}
+
+/** Returns the theme a single section should use, including its own color and font overrides. */
+export function resolveSectionTheme(rawTheme: SiteTheme, style: SectionStyle | undefined): SiteTheme {
+  const theme = ensureReadableTheme(rawTheme);
   if (!style) return theme;
 
   const from = normalizeHex(style.background);
   const to = normalizeHex(style.backgroundTo);
   const backdrop = from ? (to ? mixColors(from, to, 0.5) : from) : null;
+  const onImage = Boolean(style.bgImage) && !backdrop;
 
-  const textColor = normalizeHex(style.textColor) ?? (backdrop ? readableOn(backdrop) : theme.textColor);
+  const textColor =
+    normalizeHex(style.textColor) ?? (backdrop ? readableOn(backdrop) : onImage ? "#ffffff" : theme.textColor);
 
   let secondaryColor = normalizeHex(style.titleColor) ?? theme.secondaryColor;
-  if (backdrop && !style.titleColor) {
-    const current = normalizeHex(secondaryColor);
-    if (!current || contrastRatio(current, backdrop) < 3) secondaryColor = readableOn(backdrop);
+  if (!style.titleColor) {
+    if (onImage) {
+      secondaryColor = "#ffffff";
+    } else if (backdrop) {
+      const current = normalizeHex(secondaryColor);
+      if (!current || contrastRatio(current, backdrop) < 3) secondaryColor = readableOn(backdrop);
+    }
   }
+
+  const font = style.fontFamily && FONT_OPTIONS.includes(style.fontFamily) ? style.fontFamily : null;
 
   return {
     ...theme,
@@ -95,5 +129,7 @@ export function resolveSectionTheme(theme: SiteTheme, style: SectionStyle | unde
     secondaryColor,
     primaryColor: normalizeHex(style.accentColor) ?? theme.primaryColor,
     backgroundColor: from ?? theme.backgroundColor,
+    fontHeading: font ?? theme.fontHeading,
+    fontBody: font ?? theme.fontBody,
   };
 }

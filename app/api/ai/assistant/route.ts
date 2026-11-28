@@ -2,7 +2,8 @@
 type ConsumeRpc = (fn: "consume_ai_message", args: { p_limit: number }) => Promise<{ data: number | null; error: { message: string } | null }>;
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
-import { GroqError, groqChat, type GroqMessage } from "@/lib/ai/groq";
+import { AiError, aiChat, pickTier, type AiMessage } from "@/lib/ai/provider";
+import { logAiRequest } from "@/lib/ai/usage-log";
 import { buildSystemPrompt } from "@/lib/ai/prompt";
 import { getUserPlan } from "@/lib/ai/plan";
 import { PLANS } from "@/lib/services/plans";
@@ -90,7 +91,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const history: GroqMessage[] = [];
+  const history: AiMessage[] = [];
   if (Array.isArray(input.history)) {
     for (const item of input.history.slice(-MAX_HISTORY)) {
       if (typeof item !== "object" || item === null) continue;
@@ -102,18 +103,23 @@ export async function POST(request: Request) {
   }
 
   let raw: string;
+  const tier = pickTier(message);
+  const startedAt = Date.now();
   try {
-    raw = await groqChat(
+    const result = await aiChat(
       [
         { role: "system", content: buildSystemPrompt({ plan, summary, selectedId }) },
         ...history,
         { role: "user", content: message },
       ],
-      { json: true, temperature: 0.5, maxTokens: 3072 }
+      { json: true, temperature: 0.5, maxTokens: tier === "smart" ? 3072 : 1536, tier }
     );
+    raw = result.text;
+    await logAiRequest(supabase, { userId: user.id, siteId, tier, durationMs: Date.now() - startedAt, usage: result.usage });
   } catch (err) {
-    console.error("Groq error:", err);
-    if (err instanceof GroqError && err.status === 429) {
+    console.error("AI error:", err);
+    await logAiRequest(supabase, { userId: user.id, siteId, tier, durationMs: Date.now() - startedAt, error: err });
+    if (err instanceof AiError && err.status === 429) {
       return fail("The AI is busy right now. Please try again in a moment.", 503);
     }
     return fail("The AI could not respond. Please try again.", 502);
@@ -143,6 +149,14 @@ export async function POST(request: Request) {
       : actions.length > 0
         ? "Here are the changes I suggest."
         : "I could not work out a change for that. Could you say it a different way?";
+  }
+
+  const proposed = parsed && Array.isArray(parsed.actions) ? parsed.actions.length : 0;
+  const skipped = Math.max(0, proposed - actions.length);
+  if (skipped > 0 && actions.length === 0) {
+    reply = `${reply}\n\n(None of the suggested changes were valid, so nothing was changed.)`;
+  } else if (skipped > 0) {
+    reply = `${reply}\n\n(${skipped} suggested change${skipped === 1 ? " was" : "s were"} not valid and skipped.)`;
   }
 
   return NextResponse.json({ reply, actions, plan, limit: config.aiDailyLimit, used });

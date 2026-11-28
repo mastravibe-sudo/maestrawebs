@@ -3,7 +3,7 @@ import type { SiteBlock, SiteSection, SiteTheme } from "@/types/sites";
 import { getString } from "@/lib/services/site-sections";
 import { getBlockString, safeUrl } from "@/lib/services/site-blocks";
 import { sectionCss } from "@/lib/services/site-style";
-import { resolveSectionTheme, sectionBackground } from "@/lib/services/site-theme";
+import { ensureReadableTheme, resolveSectionTheme, sectionBackground } from "@/lib/services/site-theme";
 import ExtraSectionView from "@/app/components/customer/ExtraSections";
 import HeroSection from "@/app/components/customer/HeroSection";
 
@@ -192,7 +192,8 @@ function SectionView({ section, theme }: SectionViewProps) {
   return <ExtraSectionView section={section} theme={theme} />;
 }
 
-export default function SitePreview({ siteName, theme, sections, editing = false }: SitePreviewProps) {
+export default function SitePreview({ siteName, theme: rawTheme, sections, editing = false }: SitePreviewProps) {
+  const theme = ensureReadableTheme(rawTheme);
   const visibleSections = sections.filter((section) => !section.hidden);
 
   return (

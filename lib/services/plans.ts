@@ -16,7 +16,7 @@ export const PLANS: Record<PlanKey, PlanConfig> = {
   free: {
     key: "free",
     label: "Free",
-    aiDailyLimit: 15,
+    aiDailyLimit: 200,
     aiCanReplaceSite: true,
     features: ["Visual editor with sections and elements", "Website templates", "AI assistant with a daily message limit"],
   },
