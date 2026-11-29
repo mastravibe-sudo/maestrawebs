@@ -1,0 +1,873 @@
+﻿===== app\components\customer\SitePreview.tsx =====
+// path: app/components/customer/SitePreview.tsx
+import type { SiteBlock, SiteSection, SiteTheme } from "@/types/sites";
+import { getString } from "@/lib/services/site-sections";
+import { getBlockString, safeUrl } from "@/lib/services/site-blocks";
+import { sectionCss } from "@/lib/services/site-style";
+import { ensureReadableTheme, resolveSectionTheme, sectionBackground } from "@/lib/services/site-theme";
+import ExtraSectionView from "@/app/components/customer/ExtraSections";
+import HeroSection from "@/app/components/customer/HeroSection";
+
+interface SitePreviewProps {
+  siteName: string;
+  theme: SiteTheme;
+  sections: SiteSection[];
+  editing?: boolean;
+}
+
+const ALIGN_CLASS: Record<string, string> = {
+  left: "text-left",
+  center: "text-center",
+  right: "text-right",
+};
+
+const HEADING_SIZE_CLASS: Record<string, string> = {
+  small: "text-xl",
+  medium: "text-2xl @2xl:text-3xl",
+  large: "text-3xl @2xl:text-5xl",
+};
+
+const SPACER_CLASS: Record<string, string> = {
+  small: "h-6",
+  medium: "h-12",
+  large: "h-24",
+};
+
+const IMAGE_WIDTH_CLASS: Record<string, string> = {
+  medium: "max-w-md mx-auto",
+  full: "w-full",
+};
+
+function fontStack(name: string): string {
+  return `"${name}", system-ui, sans-serif`;
+}
+
+interface BlockViewProps {
+  block: SiteBlock;
+  theme: SiteTheme;
+  editing: boolean;
+}
+
+function BlockView({ block, theme, editing }: BlockViewProps) {
+  const align = ALIGN_CLASS[getBlockString(block, "align")] ?? "text-left";
+
+  if (block.type === "heading") {
+    const size = HEADING_SIZE_CLASS[getBlockString(block, "size")] ?? HEADING_SIZE_CLASS.medium;
+    return (
+      <div className={align}>
+        <h3 className={`font-bold ${size}`} style={{ fontFamily: fontStack(theme.fontHeading) }}>
+          {getBlockString(block, "text")}
+        </h3>
+      </div>
+    );
+  }
+
+  if (block.type === "text") {
+    return <p className={`opacity-80 leading-relaxed whitespace-pre-line ${align}`}>{getBlockString(block, "text")}</p>;
+  }
+
+  if (block.type === "image") {
+    const url = safeUrl(getBlockString(block, "url"));
+    if (!url) {
+      return editing ? (
+        <div className="rounded-xl border-2 border-dashed py-10 text-center text-sm opacity-60" style={{ borderColor: `${theme.textColor}44` }}>
+          Add an image in the editor
+        </div>
+      ) : null;
+    }
+    const width = IMAGE_WIDTH_CLASS[getBlockString(block, "width")] ?? IMAGE_WIDTH_CLASS.full;
+    return <img src={url} alt={getBlockString(block, "alt")} className={`rounded-xl ${width}`} />;
+  }
+
+  if (block.type === "button") {
+    const solid = getBlockString(block, "style") !== "outline";
+    const buttonStyle = solid
+      ? { backgroundColor: theme.primaryColor, color: "#ffffff" }
+      : { border: `2px solid ${theme.primaryColor}`, color: theme.primaryColor };
+    return (
+      <div className={align}>
+        <span className="inline-block px-8 py-3 rounded-full font-semibold" style={buttonStyle}>
+          {getBlockString(block, "label")}
+        </span>
+      </div>
+    );
+  }
+
+  if (block.type === "spacer") {
+    return <div className={SPACER_CLASS[getBlockString(block, "height")] ?? SPACER_CLASS.medium} />;
+  }
+
+  return null;
+}
+
+interface SectionBlocksProps {
+  section: SiteSection;
+  theme: SiteTheme;
+  editing: boolean;
+}
+
+function SectionBlocks({ section, theme, editing }: SectionBlocksProps) {
+  const visible = (section.blocks ?? []).filter((block) => !block.hidden);
+  if (visible.length === 0) return null;
+
+  return (
+    <div className={`px-6 @2xl:px-8 pb-12 max-w-3xl mx-auto space-y-4 ${section.type === "custom" ? "pt-12" : ""}`}>
+      {visible.map((block) => (
+        <BlockView key={block.id} block={block} theme={theme} editing={editing} />
+      ))}
+    </div>
+  );
+}
+
+interface SectionViewProps {
+  section: SiteSection;
+  theme: SiteTheme;
+}
+
+function SectionView({ section, theme }: SectionViewProps) {
+  const c = section.content;
+  const headingFont = { fontFamily: fontStack(theme.fontHeading) };
+  const border = { borderColor: `${theme.textColor}22` };
+
+  if (section.type === "hero") {
+    return <HeroSection section={section} theme={theme} />;
+  }
+
+  if (section.type === "about") {
+    return (
+      <section className="px-6 @2xl:px-8 py-12 @2xl:py-16 max-w-3xl mx-auto">
+        <h2 className="text-2xl @2xl:text-3xl font-bold mb-4" style={{ ...headingFont, color: theme.secondaryColor }}>{getString(c, "title")}</h2>
+        <p className="opacity-80 leading-relaxed whitespace-pre-line">{getString(c, "body")}</p>
+      </section>
+    );
+  }
+
+  if (section.type === "services") {
+    const items = [1, 2, 3]
+      .map((n) => ({ title: getString(c, `item${n}Title`), text: getString(c, `item${n}Text`) }))
+      .filter((item) => item.title);
+    return (
+      <section className="px-6 @2xl:px-8 py-12 @2xl:py-16">
+        <h2 className="text-2xl @2xl:text-3xl font-bold mb-8 text-center" style={{ ...headingFont, color: theme.secondaryColor }}>{getString(c, "title")}</h2>
+        <div className="grid @2xl:grid-cols-3 gap-5">
+          {items.map((item) => (
+            <div key={item.title} className="rounded-2xl p-6 border" style={border}>
+              <h3 className="font-semibold text-lg mb-2" style={{ color: theme.primaryColor }}>{item.title}</h3>
+              <p className="opacity-80 text-sm">{item.text}</p>
+            </div>
+          ))}
+        </div>
+      </section>
+    );
+  }
+
+  if (section.type === "faq") {
+    const items = [1, 2, 3]
+      .map((n) => ({ q: getString(c, `q${n}`), a: getString(c, `a${n}`) }))
+      .filter((item) => item.q);
+    return (
+      <section className="px-6 @2xl:px-8 py-12 @2xl:py-16 max-w-3xl mx-auto">
+        <h2 className="text-2xl @2xl:text-3xl font-bold mb-6" style={{ ...headingFont, color: theme.secondaryColor }}>{getString(c, "title")}</h2>
+        <div className="space-y-5">
+          {items.map((item) => (
+            <div key={item.q}>
+              <p className="font-semibold">{item.q}</p>
+              <p className="opacity-80 text-sm mt-1">{item.a}</p>
+            </div>
+          ))}
+        </div>
+      </section>
+    );
+  }
+
+  if (section.type === "contact") {
+    return (
+      <section className="px-6 @2xl:px-8 py-12 @2xl:py-16 text-center">
+        <h2 className="text-2xl @2xl:text-3xl font-bold mb-4" style={{ ...headingFont, color: theme.secondaryColor }}>{getString(c, "title")}</h2>
+        {getString(c, "email") && <p className="opacity-80">{getString(c, "email")}</p>}
+        {getString(c, "phone") && <p className="opacity-80">{getString(c, "phone")}</p>}
+      </section>
+    );
+  }
+
+  return <ExtraSectionView section={section} theme={theme} />;
+}
+
+export default function SitePreview({ siteName, theme: rawTheme, sections, editing = false }: SitePreviewProps) {
+  const theme = ensureReadableTheme(rawTheme);
+  const visibleSections = sections.filter((section) => !section.hidden);
+
+  return (
+    <div
+      className="@container"
+      style={{ backgroundColor: theme.backgroundColor, color: theme.textColor, fontFamily: fontStack(theme.fontBody) }}
+    >
+      <div className="flex items-center justify-between px-6 @2xl:px-8 py-5 border-b" style={{ borderColor: `${theme.textColor}22` }}>
+        <span className="text-xl font-bold" style={{ fontFamily: fontStack(theme.fontHeading), color: theme.primaryColor }}>
+          {siteName}
+        </span>
+      </div>
+
+      {visibleSections.length === 0 && editing && (
+        <p className="px-8 py-24 text-center text-sm opacity-60">This page has no visible sections yet.</p>
+      )}
+
+      {visibleSections.map((section) => {
+        const sectionTheme = resolveSectionTheme(theme, section.style);
+        const background = sectionBackground(section.style);
+
+        return (
+          <div
+            key={section.id}
+            style={{ ...(background ? { background } : {}), color: sectionTheme.textColor, ...sectionCss(section.style) }}
+          >
+            <SectionView section={section} theme={sectionTheme} />
+            {section.type === "custom" && (section.blocks ?? []).length === 0 && editing && (
+              <p className="px-8 py-12 text-center text-sm opacity-60">Blank section. Add blocks from the left panel.</p>
+            )}
+            <SectionBlocks section={section} theme={sectionTheme} editing={editing} />
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+===== app\components\customer\HeroSection.tsx =====
+// path: app/components/customer/HeroSection.tsx
+import type { SiteSection, SiteTheme } from "@/types/sites";
+import { getString } from "@/lib/services/site-sections";
+import { safeUrl } from "@/lib/services/site-blocks";
+
+interface HeroSectionProps {
+  section: SiteSection;
+  theme: SiteTheme;
+}
+
+const OVERLAY: Record<string, number> = { none: 0, light: 0.25, medium: 0.45, dark: 0.65 };
+
+function fontStack(name: string): string {
+  return `"${name}", system-ui, sans-serif`;
+}
+
+export default function HeroSection({ section, theme }: HeroSectionProps) {
+  const c = section.content;
+  const bgType = getString(c, "bgType");
+  const image = bgType === "image" ? safeUrl(getString(c, "bgImage")) : "";
+  const video = bgType === "video" ? safeUrl(getString(c, "bgVideo")) : "";
+  const hasMedia = Boolean(image || video);
+  const overlay = OVERLAY[getString(c, "overlay") || "medium"] ?? 0.45;
+
+  return (
+    <section
+      className="relative overflow-hidden px-6 @2xl:px-8 py-16 @2xl:py-28 text-center"
+      style={hasMedia ? { color: "#ffffff" } : undefined}
+    >
+      {video && (
+        <video
+          key={video}
+          src={video}
+          autoPlay
+          muted
+          loop
+          playsInline
+          className="absolute inset-0 h-full w-full object-cover"
+        />
+      )}
+      {image && <img src={image} alt="" className="absolute inset-0 h-full w-full object-cover" />}
+      {hasMedia && <div className="absolute inset-0" style={{ backgroundColor: `rgba(0,0,0,${overlay})` }} />}
+
+      <div className="relative">
+        <h1 className="text-3xl @2xl:text-5xl font-bold mb-5" style={{ fontFamily: fontStack(theme.fontHeading) }}>
+          {getString(c, "headline")}
+        </h1>
+        <p className="text-base @2xl:text-lg opacity-80 max-w-2xl mx-auto mb-8">{getString(c, "subheadline")}</p>
+        {getString(c, "buttonText") && (
+          <span
+            className="inline-block px-8 py-3 rounded-full font-semibold text-white"
+            style={{ backgroundColor: theme.primaryColor }}
+          >
+            {getString(c, "buttonText")}
+          </span>
+        )}
+      </div>
+    </section>
+  );
+}
+===== app\components\customer\ExtraSections.tsx =====
+// path: app/components/customer/ExtraSections.tsx
+import type { SiteSection, SiteTheme } from "@/types/sites";
+import { getString } from "@/lib/services/site-sections";
+import { safeUrl } from "@/lib/services/site-blocks";
+
+interface ExtraSectionViewProps {
+  section: SiteSection;
+  theme: SiteTheme;
+}
+
+function fontStack(name: string): string {
+  return `"${name}", system-ui, sans-serif`;
+}
+
+export default function ExtraSectionView({ section, theme }: ExtraSectionViewProps) {
+  const c = section.content;
+  const headingFont = { fontFamily: fontStack(theme.fontHeading) };
+  const titleStyle = { ...headingFont, color: theme.secondaryColor };
+  const border = { borderColor: `${theme.textColor}22` };
+  const wrap = "px-6 @2xl:px-8 py-12 @2xl:py-16";
+  const titleClass = "text-2xl @2xl:text-3xl font-bold mb-8 text-center";
+
+  if (section.type === "gallery") {
+    const images = [1, 2, 3, 4, 5, 6]
+      .map((n) => ({ url: safeUrl(getString(c, `img${n}`)), alt: getString(c, `alt${n}`), n }))
+      .filter((image) => image.url);
+    return (
+      <section className={wrap}>
+        <h2 className={titleClass} style={titleStyle}>{getString(c, "title")}</h2>
+        {images.length === 0 ? (
+          <p className="text-center text-sm opacity-60">Add image URLs to show your gallery.</p>
+        ) : (
+          <div className="grid grid-cols-2 @2xl:grid-cols-3 gap-3">
+            {images.map((image) => (
+              <img key={image.n} src={image.url} alt={image.alt} className="w-full aspect-square object-cover rounded-xl" />
+            ))}
+          </div>
+        )}
+      </section>
+    );
+  }
+
+  if (section.type === "testimonials") {
+    const items = [1, 2, 3]
+      .map((n) => ({
+        n,
+        text: getString(c, `t${n}Text`),
+        name: getString(c, `t${n}Name`),
+        role: getString(c, `t${n}Role`),
+      }))
+      .filter((item) => item.text);
+    return (
+      <section className={wrap}>
+        <h2 className={titleClass} style={titleStyle}>{getString(c, "title")}</h2>
+        <div className="grid @2xl:grid-cols-3 gap-5">
+          {items.map((item) => (
+            <div key={item.n} className="rounded-2xl p-6 border" style={border}>
+              <p className="opacity-90 italic mb-4">&ldquo;{item.text}&rdquo;</p>
+              <p className="font-semibold" style={{ color: theme.primaryColor }}>{item.name}</p>
+              {item.role && <p className="text-sm opacity-60">{item.role}</p>}
+            </div>
+          ))}
+        </div>
+      </section>
+    );
+  }
+
+  if (section.type === "pricing") {
+    const plans = [1, 2, 3]
+      .map((n) => ({
+        n,
+        name: getString(c, `plan${n}Name`),
+        price: getString(c, `plan${n}Price`),
+        features: getString(c, `plan${n}Features`).split("\n").map((f) => f.trim()).filter(Boolean),
+        button: getString(c, `plan${n}Button`),
+      }))
+      .filter((plan) => plan.name);
+    return (
+      <section className={wrap}>
+        <h2 className={titleClass} style={titleStyle}>{getString(c, "title")}</h2>
+        <div className="grid @2xl:grid-cols-3 gap-5">
+          {plans.map((plan) => (
+            <div key={plan.n} className="rounded-2xl p-6 border text-center" style={border}>
+              <h3 className="font-semibold text-lg" style={{ color: theme.primaryColor }}>{plan.name}</h3>
+              {plan.price && <p className="text-3xl font-bold my-3" style={headingFont}>{plan.price}</p>}
+              <ul className="space-y-2 text-sm opacity-80 mb-6">
+                {plan.features.map((feature, index) => (
+                  <li key={index}>{feature}</li>
+                ))}
+              </ul>
+              {plan.button && (
+                <span className="inline-block px-6 py-2 rounded-full font-semibold text-white" style={{ backgroundColor: theme.primaryColor }}>
+                  {plan.button}
+                </span>
+              )}
+            </div>
+          ))}
+        </div>
+      </section>
+    );
+  }
+
+  if (section.type === "team") {
+    const members = [1, 2, 3, 4]
+      .map((n) => ({
+        n,
+        name: getString(c, `m${n}Name`),
+        role: getString(c, `m${n}Role`),
+        photo: safeUrl(getString(c, `m${n}Photo`)),
+      }))
+      .filter((member) => member.name);
+    return (
+      <section className={wrap}>
+        <h2 className={titleClass} style={titleStyle}>{getString(c, "title")}</h2>
+        <div className="grid grid-cols-2 @2xl:grid-cols-4 gap-5">
+          {members.map((member) => (
+            <div key={member.n} className="text-center">
+              {member.photo ? (
+                <img src={member.photo} alt={member.name} className="w-24 h-24 rounded-full object-cover mx-auto mb-3" />
+              ) : (
+                <div
+                  className="w-24 h-24 rounded-full mx-auto mb-3 flex items-center justify-center text-3xl font-bold text-white"
+                  style={{ backgroundColor: theme.primaryColor }}
+                >
+                  {member.name.charAt(0).toUpperCase()}
+                </div>
+              )}
+              <p className="font-semibold">{member.name}</p>
+              <p className="text-sm opacity-60">{member.role}</p>
+            </div>
+          ))}
+        </div>
+      </section>
+    );
+  }
+
+  return null;
+}
+===== types\sites.ts =====
+// path: types/sites.ts
+
+export type SiteStatus = "draft" | "published" | "suspended";
+
+export type SectionType =
+  | "hero"
+  | "about"
+  | "services"
+  | "gallery"
+  | "testimonials"
+  | "pricing"
+  | "team"
+  | "faq"
+  | "contact"
+  | "custom";
+
+export type BlockType = "heading" | "text" | "image" | "button" | "spacer";
+
+export type SectionFieldValue =
+  | string
+  | number
+  | boolean
+  | string[]
+  | Array<Record<string, string>>;
+
+export interface SiteBlock {
+  id: string;
+  type: BlockType;
+  hidden?: boolean;
+  content: Record<string, string>;
+}
+
+export interface SectionStyle {
+  background?: string;
+  backgroundTo?: string;
+  gradientDirection?: string;
+  titleColor?: string;
+  textColor?: string;
+  accentColor?: string;
+  borderColor?: string;
+  fontFamily?: string;
+  fontSize?: string;
+  fontWeight?: string;
+  letterSpacing?: string;
+  textAlign?: string;
+  paddingTop?: string;
+  paddingBottom?: string;
+  paddingLeft?: string;
+  paddingRight?: string;
+  marginTop?: string;
+  marginBottom?: string;
+  borderWidth?: string;
+  borderStyle?: string;
+  borderRadius?: string;
+  shadow?: string;
+  opacity?: string;
+  widthMode?: string;
+  maxWidth?: string;
+  minHeight?: string;
+  verticalAlign?: string;
+  /** Background image of a section (set from the editor, never by the AI). */
+  bgImage?: string;
+}
+
+export interface SiteSection {
+  id: string;
+  type: SectionType;
+  name?: string;
+  hidden?: boolean;
+  style?: SectionStyle;
+  content: Record<string, SectionFieldValue>;
+  blocks?: SiteBlock[];
+}
+
+export interface SitePage {
+  slug: string;
+  title: string;
+  sections: SiteSection[];
+}
+
+export interface SiteContent {
+  pages: SitePage[];
+}
+
+export interface ExtraColor {
+  id: string;
+  name: string;
+  value: string;
+}
+
+export interface SiteTheme {
+  primaryColor: string;
+  secondaryColor: string;
+  backgroundColor: string;
+  textColor: string;
+  fontHeading: string;
+  fontBody: string;
+  palette?: ExtraColor[];
+  /** Id of the design preset applied by the AI. Used to style newly added sections the same way. */
+  preset?: string;
+}
+
+export interface Template {
+  id: string;
+  slug: string;
+  name: string;
+  description: string | null;
+  preview_image_url: string | null;
+  default_theme: SiteTheme;
+  default_content: SiteContent;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface Site {
+  id: string;
+  owner_id: string;
+  template_id: string | null;
+  name: string;
+  subdomain: string;
+  status: SiteStatus;
+  theme: SiteTheme;
+  draft_content: SiteContent;
+  published_theme: SiteTheme | null;
+  published_content: SiteContent | null;
+  published_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+===== lib\services\site-sections.ts =====
+// path: lib/services/site-sections.ts
+import type { SectionFieldValue, SectionType, SiteSection } from "@/types/sites";
+
+export type FieldKind = "text" | "textarea" | "select" | "image" | "video";
+
+export interface EditorField {
+  key: string;
+  label: string;
+  kind: FieldKind;
+  options?: string[];
+  hint?: string;
+  heading?: string;
+  showWhen?: { key: string; in: string[] };
+}
+
+export interface SectionDefinition {
+  type: SectionType;
+  label: string;
+  description: string;
+  fields: EditorField[];
+  defaults: Record<string, string>;
+}
+
+function repeat(count: number, build: (n: number) => EditorField[]): EditorField[] {
+  return Array.from({ length: count }, (_, i) => build(i + 1)).flat();
+}
+
+function defaultsFor(count: number, build: (n: number) => Record<string, string>): Record<string, string> {
+  return Object.assign({}, ...Array.from({ length: count }, (_, i) => build(i + 1)));
+}
+
+const PLAN_NAMES = ["Basic", "Standard", "Premium"];
+
+export const SECTION_CATALOG: Partial<Record<SectionType, SectionDefinition>> = {
+  hero: {
+    type: "hero",
+    label: "Hero",
+    description: "Big opening banner with a headline, a button and an optional background image or video.",
+    fields: [
+      { key: "headline", label: "Headline", kind: "text" },
+      { key: "subheadline", label: "Sub headline", kind: "textarea" },
+      { key: "buttonText", label: "Button text", kind: "text" },
+      {
+        key: "bgType",
+        label: "Background type",
+        kind: "select",
+        options: ["none", "image", "video"],
+        heading: "Background",
+      },
+      {
+        key: "bgImage",
+        label: "Background image",
+        kind: "image",
+        hint: "Compressed to about 100 KB automatically.",
+        showWhen: { key: "bgType", in: ["image"] },
+      },
+      {
+        key: "bgVideo",
+        label: "Background video",
+        kind: "video",
+        hint: "Maximum 20 seconds and 1 MB. Longer videos are trimmed and compressed automatically.",
+        showWhen: { key: "bgType", in: ["video"] },
+      },
+      {
+        key: "overlay",
+        label: "Dark overlay (keeps the text readable)",
+        kind: "select",
+        options: ["none", "light", "medium", "dark"],
+        showWhen: { key: "bgType", in: ["image", "video"] },
+      },
+    ],
+    defaults: {
+      headline: "Your headline here",
+      subheadline: "Describe what you offer in one clear sentence.",
+      buttonText: "Get Started",
+      bgType: "none",
+      bgImage: "",
+      bgVideo: "",
+      overlay: "medium",
+    },
+  },
+  about: {
+    type: "about",
+    label: "About",
+    description: "Tell your story with a short title and text.",
+    fields: [
+      { key: "title", label: "Title", kind: "text" },
+      { key: "body", label: "Text", kind: "textarea" },
+    ],
+    defaults: { title: "About Us", body: "Write a short story about your business here." },
+  },
+  services: {
+    type: "services",
+    label: "Services",
+    description: "Show up to 3 services in cards.",
+    fields: [
+      { key: "title", label: "Section title", kind: "text" },
+      { key: "item1Title", label: "Service 1 title", kind: "text" },
+      { key: "item1Text", label: "Service 1 text", kind: "textarea" },
+      { key: "item2Title", label: "Service 2 title", kind: "text" },
+      { key: "item2Text", label: "Service 2 text", kind: "textarea" },
+      { key: "item3Title", label: "Service 3 title", kind: "text" },
+      { key: "item3Text", label: "Service 3 text", kind: "textarea" },
+    ],
+    defaults: {
+      title: "Our Services",
+      item1Title: "Service One",
+      item1Text: "Explain this service briefly.",
+      item2Title: "Service Two",
+      item2Text: "Explain this service briefly.",
+      item3Title: "Service Three",
+      item3Text: "Explain this service briefly.",
+    },
+  },
+  gallery: {
+    type: "gallery",
+    label: "Gallery",
+    description: "A photo grid with up to 6 images.",
+    fields: [
+      { key: "title", label: "Section title", kind: "text" },
+      ...repeat(6, (n) => [
+        { key: `img${n}`, label: `Image ${n}`, kind: "image" },
+        { key: `alt${n}`, label: `Image ${n} description`, kind: "text" },
+      ]),
+    ],
+    defaults: {
+      title: "Our Gallery",
+      ...defaultsFor(6, (n) => ({ [`img${n}`]: "", [`alt${n}`]: "" })),
+    },
+  },
+  testimonials: {
+    type: "testimonials",
+    label: "Testimonials",
+    description: "Customer reviews that build trust.",
+    fields: [
+      { key: "title", label: "Section title", kind: "text" },
+      ...repeat(3, (n) => [
+        { key: `t${n}Text`, label: `Review ${n}`, kind: "textarea" },
+        { key: `t${n}Name`, label: `Customer ${n} name`, kind: "text" },
+        { key: `t${n}Role`, label: `Customer ${n} role or city`, kind: "text" },
+      ]),
+    ],
+    defaults: {
+      title: "What Our Customers Say",
+      ...defaultsFor(3, (n) => ({
+        [`t${n}Text`]: "Write what your customer said about you.",
+        [`t${n}Name`]: "Customer name",
+        [`t${n}Role`]: "",
+      })),
+    },
+  },
+  pricing: {
+    type: "pricing",
+    label: "Pricing",
+    description: "Up to 3 plans with a price and a list of features.",
+    fields: [
+      { key: "title", label: "Section title", kind: "text" },
+      ...repeat(3, (n) => [
+        { key: `plan${n}Name`, label: `Plan ${n} name`, kind: "text" },
+        { key: `plan${n}Price`, label: `Plan ${n} price`, kind: "text" },
+        { key: `plan${n}Features`, label: `Plan ${n} features (one per line)`, kind: "textarea" },
+        { key: `plan${n}Button`, label: `Plan ${n} button text`, kind: "text" },
+      ]),
+    ],
+    defaults: {
+      title: "Our Pricing",
+      ...defaultsFor(3, (n) => ({
+        [`plan${n}Name`]: PLAN_NAMES[n - 1],
+        [`plan${n}Price`]: "",
+        [`plan${n}Features`]: "Feature one\nFeature two\nFeature three",
+        [`plan${n}Button`]: "Choose plan",
+      })),
+    },
+  },
+  team: {
+    type: "team",
+    label: "Team",
+    description: "Introduce up to 4 team members with photos.",
+    fields: [
+      { key: "title", label: "Section title", kind: "text" },
+      ...repeat(4, (n) => [
+        { key: `m${n}Name`, label: `Member ${n} name`, kind: "text" },
+        { key: `m${n}Role`, label: `Member ${n} role`, kind: "text" },
+        { key: `m${n}Photo`, label: `Member ${n} photo`, kind: "image" },
+      ]),
+    ],
+    defaults: {
+      title: "Meet Our Team",
+      ...defaultsFor(4, (n) => ({ [`m${n}Name`]: "Team member", [`m${n}Role`]: "Role", [`m${n}Photo`]: "" })),
+    },
+  },
+  faq: {
+    type: "faq",
+    label: "FAQ",
+    description: "Answer the questions customers ask most.",
+    fields: [
+      { key: "title", label: "Section title", kind: "text" },
+      { key: "q1", label: "Question 1", kind: "text" },
+      { key: "a1", label: "Answer 1", kind: "textarea" },
+      { key: "q2", label: "Question 2", kind: "text" },
+      { key: "a2", label: "Answer 2", kind: "textarea" },
+      { key: "q3", label: "Question 3", kind: "text" },
+      { key: "a3", label: "Answer 3", kind: "textarea" },
+    ],
+    defaults: {
+      title: "Frequently Asked Questions",
+      q1: "What do you offer?",
+      a1: "Write your answer here.",
+      q2: "How can I contact you?",
+      a2: "Write your answer here.",
+      q3: "",
+      a3: "",
+    },
+  },
+  contact: {
+    type: "contact",
+    label: "Contact",
+    description: "Your email address and phone number.",
+    fields: [
+      { key: "title", label: "Title", kind: "text" },
+      { key: "email", label: "Email", kind: "text" },
+      { key: "phone", label: "Phone", kind: "text" },
+    ],
+    defaults: { title: "Get In Touch", email: "", phone: "" },
+  },
+  custom: {
+    type: "custom",
+    label: "Blank section",
+    description: "An empty section. Build it yourself with blocks: heading, text, image, button.",
+    fields: [],
+    defaults: {},
+  },
+};
+
+export const ADDABLE_SECTION_TYPES: SectionType[] = [
+  "hero",
+  "about",
+  "services",
+  "gallery",
+  "testimonials",
+  "pricing",
+  "team",
+  "faq",
+  "contact",
+  "custom",
+];
+
+export const FONT_OPTIONS = ["Inter", "Arial", "Georgia", "Verdana", "Trebuchet MS", "Courier New"];
+
+export function newId(prefix: string): string {
+  return `${prefix}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export function createSection(type: SectionType): SiteSection {
+  const definition = SECTION_CATALOG[type];
+  return {
+    id: newId(type),
+    type,
+    content: { ...(definition?.defaults ?? {}) },
+  };
+}
+
+export function cloneSection(section: SiteSection): SiteSection {
+  return {
+    ...structuredClone(section),
+    id: newId(section.type),
+    blocks: section.blocks?.map((block) => ({ ...structuredClone(block), id: newId(block.type) })),
+  };
+}
+
+export function getString(content: Record<string, SectionFieldValue>, key: string): string {
+  const value = content[key];
+  return typeof value === "string" ? value : "";
+}
+
+export function sectionSummary(section: SiteSection): string {
+  const first = SECTION_CATALOG[section.type]?.fields[0];
+  return first ? getString(section.content, first.key) : "";
+}
+===== app\components\customer\SectionIcons.ts =====
+// path: app/components/customer/SectionIcons.ts
+import {
+  Briefcase,
+  Images,
+  Info,
+  LayoutGrid,
+  Mail,
+  MessageCircle,
+  Quote,
+  Sparkles,
+  Tag,
+  Users,
+  type LucideIcon,
+} from "lucide-react";
+import type { SectionType } from "@/types/sites";
+
+export const SECTION_ICONS: Record<SectionType, LucideIcon> = {
+  hero: Sparkles,
+  about: Info,
+  services: Briefcase,
+  gallery: Images,
+  testimonials: Quote,
+  pricing: Tag,
+  team: Users,
+  faq: MessageCircle,
+  contact: Mail,
+  custom: LayoutGrid,
+};

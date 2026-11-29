@@ -1,13 +1,25 @@
 // path: app/api/ai/assistant/route.ts
-type ConsumeRpc = (fn: "consume_ai_message", args: { p_limit: number }) => Promise<{ data: number | null; error: { message: string } | null }>;
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
-import { AiError, aiChat, pickTier, type AiMessage } from "@/lib/ai/provider";
+import { isTransientSupabaseError } from "@/lib/supabase/errors";
+import { AiError, aiChat, type AiMessage } from "@/lib/ai/provider";
+import { pickTierWithContext } from "@/lib/ai/tier";
+import { buildGuideBlock } from "@/lib/ai/blueprints";
 import { logAiRequest } from "@/lib/ai/usage-log";
 import { buildSystemPrompt } from "@/lib/ai/prompt";
 import { getUserPlan } from "@/lib/ai/plan";
-import { PLANS } from "@/lib/services/plans";
+import { describeParseFailure, parseModelJson } from "@/lib/ai/parse-model-json";
+import { describeRejected, honestReply } from "@/lib/ai/honest-reply";
+import { PLANS, type PlanKey } from "@/lib/services/plans";
 import { parseStateSummary, sanitizeActions, type AiAction } from "@/lib/services/ai-actions";
+
+type ConsumeRpc = (
+  fn: "consume_ai_message",
+  args: { p_limit: number }
+) => Promise<{ data: number | null; error: { message: string } | null }>;
+
+/** A whole-website answer can take a while. Needed on hosts that limit function time (Vercel). */
+export const maxDuration = 60;
 
 const MAX_BODY_CHARS = 120_000;
 const MAX_MESSAGE_CHARS = 1000;
@@ -17,21 +29,18 @@ function fail(message: string, status: number) {
   return NextResponse.json({ error: message }, { status });
 }
 
-function parseModelJson(raw: string): Record<string, unknown> | null {
-  const attempt = (text: string): Record<string, unknown> | null => {
-    try {
-      const value: unknown = JSON.parse(text);
-      return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
-    } catch {
-      return null;
-    }
-  };
+/** A connection problem on our side or Supabase's side. Never a login problem. */
+function unavailable() {
+  return fail("The service is temporarily unavailable. Please try again in a moment.", 503);
+}
 
-  const direct = attempt(raw);
-  if (direct) return direct;
-  const start = raw.indexOf("{");
-  const end = raw.lastIndexOf("}");
-  return start >= 0 && end > start ? attempt(raw.slice(start, end + 1)) : null;
+/** Short text for logs. Never includes tokens or keys. */
+function safeMessage(error: unknown): string {
+  if (error instanceof Error) return `${error.name}: ${error.message}`.slice(0, 200);
+  if (typeof error === "object" && error !== null && "message" in error) {
+    return String((error as { message: unknown }).message).slice(0, 200);
+  }
+  return String(error).slice(0, 200);
 }
 
 export async function POST(request: Request) {
@@ -56,27 +65,69 @@ export async function POST(request: Request) {
   if (message.length > MAX_MESSAGE_CHARS) return fail(`Messages can be up to ${MAX_MESSAGE_CHARS} characters.`, 400);
 
   const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) return fail("Please log in again.", 401);
 
-  const { data: site } = await supabase
+  // 1. Who is calling? A network failure here is NOT a logged-out user.
+  let user: { id: string } | null = null;
+  let authError: unknown = null;
+  try {
+    const result = await supabase.auth.getUser();
+    user = result.data.user;
+    authError = result.error;
+  } catch (err) {
+    authError = err;
+  }
+  if (!user) {
+    if (authError && isTransientSupabaseError(authError)) {
+      console.error("Supabase auth check failed temporarily:", safeMessage(authError));
+      return unavailable();
+    }
+    return fail("Please log in again.", 401);
+  }
+
+  // 2. Does the site belong to this user?
+  const { data: site, error: siteError } = await supabase
     .from("sites")
     .select("id")
     .eq("id", siteId)
     .eq("owner_id", user.id)
     .maybeSingle();
+  if (siteError) {
+    console.error("Site lookup failed:", safeMessage(siteError));
+    return isTransientSupabaseError(siteError) ? unavailable() : fail("Could not load your site. Please try again.", 500);
+  }
   if (!site) return fail("Site not found.", 404);
 
-  const plan = await getUserPlan(supabase, user.id);
+  // 3. Which plan? A failed lookup must never silently downgrade a paid customer.
+  let plan: PlanKey;
+  try {
+    plan = await getUserPlan(supabase, user.id);
+  } catch (err) {
+    console.error("Plan lookup failed:", safeMessage(err));
+    return isTransientSupabaseError(err) ? unavailable() : fail("Could not check your plan. Please try again.", 500);
+  }
   const config = PLANS[plan];
 
-  const { data: used, error: usageError } = await (supabase.rpc.bind(supabase) as unknown as ConsumeRpc)("consume_ai_message", {
-    p_limit: config.aiDailyLimit,
-  });
-  if (usageError || typeof used !== "number") {
-    console.error("consume_ai_message failed:", usageError);
+  // 4. Count this message. Always before the AI call, never skipped, never retried automatically
+  //    (a retry could consume a second message).
+  let used: number | null = null;
+  let usageError: unknown = null;
+  try {
+    const result = await (supabase.rpc.bind(supabase) as unknown as ConsumeRpc)("consume_ai_message", {
+      p_limit: config.aiDailyLimit,
+    });
+    used = result.data;
+    usageError = result.error;
+  } catch (err) {
+    usageError = err;
+  }
+  if (usageError) {
+    console.error("consume_ai_message failed:", safeMessage(usageError));
+    return isTransientSupabaseError(usageError)
+      ? unavailable()
+      : fail("AI usage could not be checked. Please try again.", 500);
+  }
+  if (typeof used !== "number") {
+    console.error("consume_ai_message returned no number");
     return fail("AI usage could not be checked. Please try again.", 500);
   }
   if (used < 0) {
@@ -103,21 +154,27 @@ export async function POST(request: Request) {
   }
 
   let raw: string;
-  const tier = pickTier(message);
+  const { tier, isBuild } = pickTierWithContext(message, history);
+  const customerTexts = [...history.filter((item) => item.role === "user").map((item) => item.content), message];
+  const systemPrompt =
+    buildSystemPrompt({ plan, summary, selectedId }) + (isBuild ? `\n\n${buildGuideBlock(customerTexts)}` : "");
   const startedAt = Date.now();
   try {
     const result = await aiChat(
-      [
-        { role: "system", content: buildSystemPrompt({ plan, summary, selectedId }) },
-        ...history,
-        { role: "user", content: message },
-      ],
-      { json: true, temperature: 0.5, maxTokens: tier === "smart" ? 3072 : 1536, tier }
+      [{ role: "system", content: systemPrompt }, ...history, { role: "user", content: message }],
+      {
+        json: true,
+        temperature: 0.5,
+        // A whole website (home page plus other pages) is a long answer. Too small a limit cuts it off.
+        maxTokens: isBuild ? 6000 : tier === "smart" ? 3072 : 1536,
+        timeoutMs: isBuild ? 60000 : undefined,
+        tier,
+      }
     );
     raw = result.text;
     await logAiRequest(supabase, { userId: user.id, siteId, tier, durationMs: Date.now() - startedAt, usage: result.usage });
   } catch (err) {
-    console.error("AI error:", err);
+    console.error("AI error:", safeMessage(err));
     await logAiRequest(supabase, { userId: user.id, siteId, tier, durationMs: Date.now() - startedAt, error: err });
     if (err instanceof AiError && err.status === 429) {
       return fail("The AI is busy right now. Please try again in a moment.", 503);
@@ -125,7 +182,9 @@ export async function POST(request: Request) {
     return fail("The AI could not respond. Please try again.", 502);
   }
 
-  const parsed = parseModelJson(raw);
+  const parseResult = parseModelJson(raw);
+  const parsed = parseResult.ok ? parseResult.value : null;
+
   let reply = typeof parsed?.reply === "string" ? parsed.reply.trim().slice(0, 1500) : "";
   let actions: AiAction[] = parsed
     ? sanitizeActions(parsed.actions, {
@@ -138,26 +197,20 @@ export async function POST(request: Request) {
       })
     : [];
 
-  if (!config.aiCanReplaceSite && actions.some((action) => action.type === "replace_sections")) {
+  if (!config.aiCanReplaceSite) {
     actions = actions.filter((action) => action.type !== "replace_sections");
-    reply = `${reply} Replacing the whole page is not available on your plan.`.trim();
   }
 
   if (!reply) {
     reply = !parsed
-      ? "I could not understand the AI response. Please try again."
+      ? describeParseFailure(parseResult)
       : actions.length > 0
         ? "Here are the changes I suggest."
         : "I could not work out a change for that. Could you say it a different way?";
   }
 
-  const proposed = parsed && Array.isArray(parsed.actions) ? parsed.actions.length : 0;
-  const skipped = Math.max(0, proposed - actions.length);
-  if (skipped > 0 && actions.length === 0) {
-    reply = `${reply}\n\n(None of the suggested changes were valid, so nothing was changed.)`;
-  } else if (skipped > 0) {
-    reply = `${reply}\n\n(${skipped} suggested change${skipped === 1 ? " was" : "s were"} not valid and skipped.)`;
-  }
+  const rejected = describeRejected(parsed ? parsed.actions : undefined, actions, config.aiCanReplaceSite);
+  reply = honestReply({ reply, actions, rejected, userMessage: message });
 
   return NextResponse.json({ reply, actions, plan, limit: config.aiDailyLimit, used });
 }

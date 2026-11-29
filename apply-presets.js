@@ -1,272 +1,158 @@
-// Run from the project root:  node apply-presets.js   (then delete this file)
-const fs = require("fs");
-const L = (...lines) => lines.join("\n");
+const fs = require('fs');
+const report = [];
 
-function load(file) {
-  if (!fs.existsSync(file)) throw new Error(`${file} not found. Run this from the project root.`);
-  const raw = fs.readFileSync(file, "utf8");
-  return { crlf: raw.includes("\r\n"), text: raw.replace(/\r\n/g, "\n") };
-}
-
-function edit(file, edits, optional = false) {
-  const { crlf, text } = load(file);
-  let s = text;
-  for (const item of edits) {
-    if (typeof item === "function") {
-      s = item(s);
-      continue;
-    }
-    const [anchor, replacement, opts] = item;
-    if (s.includes(replacement)) continue; // already applied
-    if (!s.includes(anchor)) {
-      if (optional || (opts && opts.optional)) {
-        console.warn(`WARNING ${file}: anchor not found, skipped: ${anchor.slice(0, 70)}`);
-        continue;
-      }
-      throw new Error(`${file}: anchor not found: ${anchor.slice(0, 80)}`);
-    }
-    s = s.replace(anchor, () => replacement);
+// All-or-nothing per file: if one edit cannot be placed, the file is left untouched.
+function patchFile(file, edits) {
+  if (!fs.existsSync(file)) { report.push('MISSING FILE  ' + file); return; }
+  let s = fs.readFileSync(file, 'utf8');
+  const crlf = s.includes('\r\n');
+  s = s.replace(/\r\n/g, '\n');
+  let changed = false;
+  for (const [a, b] of edits) {
+    if (s.includes(b)) continue;
+    if (!s.includes(a)) { report.push('SKIPPED       ' + file + '  (anchor not found: ' + a.slice(0, 60).replace(/\n/g, ' ') + ')'); return; }
+    s = s.replace(a, () => b);
+    changed = true;
   }
-  return { file, content: crlf ? s.replace(/\n/g, "\r\n") : s, changed: s !== text };
+  if (changed) { fs.writeFileSync(file, crlf ? s.replace(/\n/g, '\r\n') : s); report.push('patched       ' + file); }
+  else report.push('already ok    ' + file);
 }
+const L = (...x) => x.join('\n');
 
-// Works whatever the body of applyAiActions looks like: the old function is kept as applyAiActionsBase.
-function wrapApplyAiActions(s) {
-  if (s.includes("function applyAiActionsBase(")) return s;
-  const re = /export function applyAiActions\(([^)]*)\)\s*:\s*EditorState\s*\{/;
-  const m = s.match(re);
-  if (!m) throw new Error("lib/services/ai-actions.ts: could not find `export function applyAiActions(...): EditorState {`");
-  const params = m[1];
-  const names = params.split(",").map((p) => p.split(":")[0].trim().replace(/\?$/, "")).filter(Boolean);
-  const wrapper =
-    `export function applyAiActions(${params}): EditorState {\n` +
-    `  return matchNewSectionsToPreset(${names[0]}, applyAiActionsBase(${names.join(", ")}));\n}\n\n`;
-  return s.replace(re, () => wrapper + `function applyAiActionsBase(${params}): EditorState {`);
-}
-
-// ---------------- ai-actions.ts ----------------
-const detailed = L(
-  'export interface RejectedAction {',
-  '  type: string;',
-  '  reason: string;',
-  '}',
-  '',
-  'const REJECT_REASONS: Record<string, string> = {',
-  '  set_theme: "the colors or fonts were not valid",',
-  '  set_site_name: "the name was empty",',
-  '  add_section: "the section type was not valid",',
-  '  update_section: "that section was not found or nothing valid was given to change",',
-  '  remove_section: "that section was not found",',
-  '  move_section: "that section was not found or the position was not valid",',
-  '  add_block: "that section or element type was not valid",',
-  '  update_block: "that element was not found",',
-  '  remove_block: "that element was not found",',
-  '  add_page: "the page name was not valid",',
-  '  rename_page: "that page was not found",',
-  '  remove_page: "the home page or an unknown page cannot be deleted",',
-  '  replace_sections: "no valid sections were given",',
-  '  apply_preset: "that design does not exist",',
-  '};',
-  '',
-  '/** Same checks as sanitizeActions, but also reports which actions were dropped and why. */',
-  'export function sanitizeActionsDetailed(',
-  '  raw: unknown,',
-  '  ctx: AiActionContext',
-  '): { actions: AiAction[]; rejected: RejectedAction[] } {',
-  '  if (!Array.isArray(raw)) return { actions: [], rejected: [] };',
-  '  const actions: AiAction[] = [];',
-  '  const rejected: RejectedAction[] = [];',
-  '  for (const item of raw.slice(0, MAX_ACTIONS)) {',
-  '    const type = isRecord(item) && typeof item.type === "string" ? item.type : "unknown";',
-  '    const clean = sanitizeActions([item], ctx);',
-  '    if (clean.length > 0) actions.push(...clean);',
-  '    else rejected.push({ type, reason: REJECT_REASONS[type] ?? "this action is not supported" });',
-  '  }',
-  '  if (raw.length > MAX_ACTIONS) {',
-  '    rejected.push({ type: "extra actions", reason: `only the first ${MAX_ACTIONS} were used` });',
-  '  }',
-  '  return { actions, rejected };',
-  '}',
-  '',
-  '/** After an AI batch, sections that did not exist before get the active design preset styling. */',
-  'function matchNewSectionsToPreset(before: EditorState, after: EditorState): EditorState {',
-  '  const preset = after.theme.preset ? getPreset(after.theme.preset) : undefined;',
-  '  if (!preset) return after;',
-  '  const known = new Set(before.pages.flatMap((page) => page.sections.map((section) => section.id)));',
-  '  const hasNew = after.pages.some((page) => page.sections.some((section) => !known.has(section.id)));',
-  '  if (!hasNew) return after;',
-  '  const styled = applyPresetToPages(after.pages, preset, true);',
-  '  return {',
-  '    ...after,',
-  '    pages: after.pages.map((page, pageIndex) => ({',
-  '      ...page,',
-  '      sections: page.sections.map((section, sectionIndex) =>',
-  '        known.has(section.id) ? section : (styled[pageIndex]?.sections[sectionIndex] ?? section)',
-  '      ),',
-  '    })),',
-  '  };',
-  '}',
-  '',
-  'function buildBlock(spec: AiBlockSpec): SiteBlock {'
-);
-
-const sanitizePresetCase = L(
-  '      case "apply_preset": {',
-  '        const presetId = typeof item.presetId === "string" ? item.presetId : "";',
-  '        if (getPreset(presetId)) out.push({ type: "apply_preset", presetId });',
-  '        break;',
-  '      }',
-  '      case "replace_sections": {',
-  '        if (!Array.isArray(item.sections)) break;'
-);
-
-const removePageApply = L(
-  '    case "remove_page": {',
-  '      const index = state.pages.findIndex((p) => p.slug === action.slug);',
-  '      if (index <= 0 || state.pages.length <= 1) return state;',
-  '      return { ...state, pages: state.pages.filter((_, i) => i !== index) };',
-  '    }'
-);
-
-const presetApply = L(
-  removePageApply,
-  '    case "apply_preset": {',
-  '      const preset = getPreset(action.presetId);',
-  '      if (!preset) return state;',
-  '      return {',
-  '        ...state,',
-  '        theme: applyPresetTheme(state.theme, preset),',
-  '        pages: applyPresetToPages(state.pages, preset, false),',
-  '      };',
-  '    }'
-);
-
-const describeAnchor = L(
-  '    case "remove_page":',
-  '      return `Delete the page "${pageLabel(action.slug)}" and everything on it`;'
-);
-
-const aiActions = edit("lib/services/ai-actions.ts", [
-  [
-    'import { MAX_PAGES, createPage, findPage, getSections, setSections, slugify, uniqueSlug } from "@/lib/services/site-pages";',
-    L(
-      'import { MAX_PAGES, createPage, findPage, getSections, setSections, slugify, uniqueSlug } from "@/lib/services/site-pages";',
-      'import { applyPresetTheme, applyPresetToPages, getPreset } from "@/lib/services/design-presets";'
-    ),
-  ],
-  [
-    '  | { type: "remove_page"; slug: string };',
-    L('  | { type: "remove_page"; slug: string }', '  | { type: "apply_preset"; presetId: string };'),
-  ],
-  [L('      case "replace_sections": {', '        if (!Array.isArray(item.sections)) break;'), sanitizePresetCase],
-  ["function buildBlock(spec: AiBlockSpec): SiteBlock {", detailed],
-  [removePageApply, presetApply],
-  wrapApplyAiActions,
-  [
-    'action.type === "remove_section" || action.type === "remove_page");',
-    'action.type === "remove_section" || action.type === "remove_page" || action.type === "apply_preset");',
-    { optional: true },
-  ],
-  [
-    describeAnchor,
-    L(
-      describeAnchor,
-      '    case "apply_preset":',
-      '      return `Apply the "${getPreset(action.presetId)?.label ?? action.presetId}" design to the whole site (colors, fonts and section styling)`;'
-    ),
-    { optional: true },
-  ],
+// ---------- lib/supabase/server.ts: do not swallow real cookie errors ----------
+patchFile('lib/supabase/server.ts', [
+  ['export async function createClient() {',
+   L('/** Server Components cannot write cookies; that is expected and safe when the proxy refreshes the session. */',
+     'function isReadOnlyCookiesError(error: unknown): boolean {',
+     '  return error instanceof Error && /cookies can only be modified|read-only/i.test(error.message);',
+     '}',
+     '',
+     'export async function createClient() {')],
+  ['          } catch {\n',
+   L('          } catch (error) {',
+     '            if (!isReadOnlyCookiesError(error)) {',
+     '              console.error("Supabase could not refresh the session cookies:", error);',
+     '            }')],
 ]);
 
-// ---------------- prompt.ts ----------------
-const BT = "`";
-const promptFile = edit("lib/ai/prompt.ts", [
-  [
-    'import { PLATFORM_FACTS } from "@/lib/ai/platform-guide";',
-    L('import { PLATFORM_FACTS } from "@/lib/ai/platform-guide";', 'import { presetGuideText } from "@/lib/services/design-presets";'),
-  ],
-  [
-    '{"type":"remove_page","slug":"<page slug>"}',
-    L('{"type":"remove_page","slug":"<page slug>"}', '{"type":"apply_preset","presetId":"restaurant-dark"}'),
-  ],
-  [
-    "for example About, Services and Contact." + BT + ",",
-    L(
-      "for example About, Services and Contact.",
-      '10. DESIGN: when the customer asks to design or redesign the website, to change the whole look, or describes a type of business, choose the best matching preset from DESIGN PRESETS and use {"type":"apply_preset","presetId":"..."} instead of inventing colors and styles. Put apply_preset FIRST, then replace_sections / add_page with the real content (new sections automatically get the preset styling). Use set_theme or style patches only for small tweaks such as "make the button blue". If no preset fits exactly, use the closest one and say so.',
-      "11. Never say you did something that is not in your actions. You cannot add images, photos or logos: do not say you added them. Tell the customer they can upload their own images with the image picker." +
-        BT +
-        ",",
-      "",
-      "    " + BT + "DESIGN PRESETS (ready-made professional designs, use the id with apply_preset):\\n${presetGuideText()}" + BT + ","
-    ),
-  ],
+// ---------- lib/ai/provider.ts: a failed answer with HTTP 200 is a retryable 502, not a 200 error ----------
+patchFile('lib/ai/provider.ts', [
+  ['throw new AiError(`Cloudflare AI request failed (${res.status})`, res.status || 502, "cloudflare", model);',
+   'throw new AiError(`Cloudflare AI request failed (${res.status})`, res.ok ? 502 : res.status || 502, "cloudflare", model);'],
 ]);
 
-// ---------------- route.ts ----------------
-const route = edit("app/api/ai/assistant/route.ts", [
-  [
-    'import { parseStateSummary, sanitizeActions, type AiAction } from "@/lib/services/ai-actions";',
-    L(
-      'import { parseStateSummary, sanitizeActionsDetailed, type AiAction, type RejectedAction } from "@/lib/services/ai-actions";',
-      'import { honestReply } from "@/lib/ai/honest-reply";'
-    ),
-  ],
-  [
-    L("  let actions: AiAction[] = parsed", "    ? sanitizeActions(parsed.actions, {"),
-    L(
-      "  const checked: { actions: AiAction[]; rejected: RejectedAction[] } = parsed",
-      "    ? sanitizeActionsDetailed(parsed.actions, {"
-    ),
-  ],
-  [
-    L("      })", "    : [];"),
-    L("      })", "    : { actions: [], rejected: [] };", "  let actions: AiAction[] = checked.actions;"),
-  ],
-  [
-    "  return NextResponse.json({ reply, actions, plan, limit: config.aiDailyLimit, used });",
-    L(
-      "  reply = honestReply({ reply, actions, rejected: checked.rejected, userMessage: message });",
-      "  return NextResponse.json({ reply, actions, plan, limit: config.aiDailyLimit, used });"
-    ),
-  ],
+// ---------- lib/ai/plan.ts: a connection error must not turn a paid customer into a free one ----------
+patchFile('lib/ai/plan.ts', [
+  ['/**\n * Reads the customer\'s plan from profiles.plan. Any error or missing value means "free".',
+   '/**\n * Reads the customer\'s plan from profiles.plan. A missing row means "free". A query error is thrown,\n * so a connection problem can never silently downgrade a paid customer.'],
+  ['  if (error || !data) return "free";', L('  if (error) throw error;', '  if (!data) return "free";')],
 ]);
 
-// ---------------- platform-guide.ts ----------------
-const guide = edit("lib/ai/platform-guide.ts", [
-  [
-    "- AI tab: this assistant.",
-    "- AI tab: this assistant. It can apply ready-made professional designs (restaurant, clinic, agency, luxury, tech, construction) to the whole site.",
-  ],
-  [
-    "- Autosave.",
-    L("- Autosave.", "- Image search, AI image generation and logo creation (customers upload their own images with the image picker)."),
-  ],
+// ---------- lib/ai/honest-reply.ts: self-contained types, no regex lookbehind, rejected-action helper ----------
+patchFile('lib/ai/honest-reply.ts', [
+  ['import type { AiAction, RejectedAction } from "@/lib/services/ai-actions";',
+   L('import type { AiAction } from "@/lib/services/ai-actions";', '', 'export interface RejectedAction {', '  type: string;', '  reason: string;', '}')],
+  ['const sentences = reply.split(/(?<=[.!?\\u06D4])\\s+/).filter((sentence) => sentence.trim().length > 0);',
+   'const sentences = (reply.match(/[^.!?\\u06D4]+[.!?\\u06D4]*/g) ?? []).map((sentence) => sentence.trim()).filter((sentence) => sentence.length > 0);'],
+  ['  return text;\n}',
+   L('  return text;', '}', '',
+     '/** Compares what the model proposed with what passed validation. Matching is by action type and count. */',
+     'export function describeRejected(proposed: unknown, valid: AiAction[], canReplaceSite: boolean): RejectedAction[] {',
+     '  if (!Array.isArray(proposed)) return [];',
+     '  const remaining = valid.map((action) => action.type as string);',
+     '  const rejected: RejectedAction[] = [];',
+     '  for (const item of proposed) {',
+     '    const type = typeof item === "object" && item !== null && typeof (item as { type?: unknown }).type === "string" ? (item as { type: string }).type : "unknown";',
+     '    const index = remaining.indexOf(type);',
+     '    if (index >= 0) {',
+     '      remaining.splice(index, 1);',
+     '      continue;',
+     '    }',
+     '    rejected.push({ type, reason: type === "replace_sections" && !canReplaceSite ? "not available on your plan" : "it did not match your site" });',
+     '  }',
+     '  return rejected;',
+     '}')],
 ]);
 
-// ---------------- types/sites.ts (optional) ----------------
-const types = edit(
-  "types/sites.ts",
-  [
-    [
-      L("  palette?: ExtraColor[];", "}"),
-      L(
-        "  palette?: ExtraColor[];",
-        "  /** Id of the design preset applied by the AI. */",
-        "  preset?: string;",
-        "}"
-      ),
-    ],
-  ],
-  true
-);
+// ---------- app/api/ai/assistant/route.ts ----------
+patchFile('app/api/ai/assistant/route.ts', [
+  ['import { PLANS } from "@/lib/services/plans";',
+   L('import { PLANS, type PlanKey } from "@/lib/services/plans";',
+     'import { describeParseFailure, parseModelJson } from "@/lib/ai/parse-model-json";',
+     'import { describeRejected, honestReply } from "@/lib/ai/honest-reply";',
+     'import { isTransientSupabaseError } from "@/lib/supabase/errors";')],
+  [L('function parseModelJson(raw: string): Record<string, unknown> | null {',
+     '  const attempt = (text: string): Record<string, unknown> | null => {',
+     '    try {',
+     '      const value: unknown = JSON.parse(text);',
+     '      return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;',
+     '    } catch {',
+     '      return null;',
+     '    }',
+     '  };',
+     '',
+     '  const direct = attempt(raw);',
+     '  if (direct) return direct;',
+     '  const start = raw.indexOf("{");',
+     '  const end = raw.lastIndexOf("}");',
+     '  return start >= 0 && end > start ? attempt(raw.slice(start, end + 1)) : null;',
+     '}',
+     '',
+     'export async function POST'),
+   L('/** A Supabase connection problem is a temporary service error. It is never a login problem. */',
+     'function unavailable() {',
+     '  return fail("The service is temporarily unavailable. Please try again in a moment.", 503);',
+     '}',
+     '',
+     'export async function POST')],
+  [L('  const {', '    data: { user },', '  } = await supabase.auth.getUser();', '  if (!user) return fail("Please log in again.", 401);'),
+   L('  const {',
+     '    data: { user },',
+     '    error: authError,',
+     '  } = await supabase.auth.getUser();',
+     '  if (!user) {',
+     '    // Only a genuinely missing or invalid session is an authentication error.',
+     '    if (authError && isTransientSupabaseError(authError)) {',
+     '      console.error("Supabase auth check failed (connection):", authError.message);',
+     '      return unavailable();',
+     '    }',
+     '    return fail("Please log in again.", 401);',
+     '  }')],
+  [L('  const { data: site } = await supabase', '    .from("sites")', '    .select("id")', '    .eq("id", siteId)', '    .eq("owner_id", user.id)', '    .maybeSingle();', '  if (!site) return fail("Site not found.", 404);'),
+   L('  const { data: site, error: siteError } = await supabase',
+     '    .from("sites")', '    .select("id")', '    .eq("id", siteId)', '    .eq("owner_id", user.id)', '    .maybeSingle();',
+     '  if (siteError) {',
+     '    console.error("Site lookup failed:", siteError.message);',
+     '    return isTransientSupabaseError(siteError) ? unavailable() : fail("Could not load your site. Please try again.", 500);',
+     '  }',
+     '  if (!site) return fail("Site not found.", 404);')],
+  ['  const plan = await getUserPlan(supabase, user.id);',
+   L('  let plan: PlanKey;',
+     '  try {',
+     '    plan = await getUserPlan(supabase, user.id);',
+     '  } catch (err) {',
+     '    console.error("Plan lookup failed:", err);',
+     '    return isTransientSupabaseError(err) ? unavailable() : fail("Could not check your plan. Please try again.", 500);',
+     '  }')],
+  [L('  if (usageError || typeof used !== "number") {', '    console.error("consume_ai_message failed:", usageError);', '    return fail("AI usage could not be checked. Please try again.", 500);', '  }'),
+   L('  // The usage check is never skipped and never retried automatically (a retry could use up a second message).',
+     '  if (usageError || typeof used !== "number") {',
+     '    console.error("consume_ai_message failed:", usageError?.message ?? "unexpected result");',
+     '    return usageError && isTransientSupabaseError(usageError) ? unavailable() : fail("AI usage could not be checked. Please try again.", 500);',
+     '  }')],
+  ['  const parsed = parseModelJson(raw);', L('  const parseResult = parseModelJson(raw);', '  const parsed = parseResult.ok ? parseResult.value : null;')],
+  ['    reply = `${reply} Replacing the whole page is not available on your plan.`.trim();', '    // reported below, with the other rejected actions'],
+  ['      ? "I could not understand the AI response. Please try again."', '      ? describeParseFailure(parseResult)'],
+  [L('  const proposed = parsed && Array.isArray(parsed.actions) ? parsed.actions.length : 0;',
+     '  const skipped = Math.max(0, proposed - actions.length);',
+     '  if (skipped > 0 && actions.length === 0) {',
+     '    reply = `${reply}\\n\\n(None of the suggested changes were valid, so nothing was changed.)`;',
+     '  } else if (skipped > 0) {',
+     '    reply = `${reply}\\n\\n(${skipped} suggested change${skipped === 1 ? " was" : "s were"} not valid and skipped.)`;',
+     '  }'),
+   L('  const rejected = describeRejected(parsed ? parsed.actions : undefined, actions, config.aiCanReplaceSite);',
+     '  reply = honestReply({ reply, actions, rejected, userMessage: message });')],
+]);
 
-// Everything was computed in memory. Write only if every file passed.
-for (const f of [aiActions, promptFile, route, guide, types]) {
-  if (f.changed) fs.writeFileSync(f.file, f.content);
-  console.log(f.changed ? "patched " : "already ", f.file);
-}
-for (const needed of ["lib/services/design-presets.ts", "lib/ai/honest-reply.ts"]) {
-  if (!fs.existsSync(needed)) console.warn(`MISSING: ${needed} (copy it into the project)`);
-}
-console.log("Done. Now run: npx tsc --noEmit");
+console.log(report.join('\n'));
+console.log(report.some((r) => r.startsWith('SKIPPED') || r.startsWith('MISSING')) ? '\nSome files were NOT changed. Send the lines above.' : '\nRepair patch applied.');
