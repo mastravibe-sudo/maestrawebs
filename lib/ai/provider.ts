@@ -115,7 +115,7 @@ async function callCloudflare(messages: AiMessage[], options: AiOptions): Promis
 
     if (!res.ok || envelope.success === false) {
       console.error(`Cloudflare AI response ${res.status}:`, JSON.stringify(envelope.errors ?? envelope).slice(0, 400));
-      throw new AiError(`Cloudflare AI request failed (${res.status})`, res.status || 502, "cloudflare", model);
+      throw new AiError(`Cloudflare AI request failed (${res.status})`, res.ok ? 502 : res.status || 502, "cloudflare", model);
     }
 
     const result = (envelope.result ?? {}) as Record<string, unknown>;

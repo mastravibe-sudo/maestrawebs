@@ -109,6 +109,12 @@ export default function SiteEditor({ siteId }: SiteEditorProps) {
   const [panel, setPanel] = useState<PanelKey>("sections");
   const [activeSlug, setActiveSlug] = useState<string>("home");
   const ws = useWorkspace();
+
+  // The dashboard can open the editor on a given panel, for example /dashboard/sites/<id>?panel=ai
+  useEffect(() => {
+    const wanted = new URLSearchParams(window.location.search).get("panel");
+    if (wanted === "ai" || wanted === "design" || wanted === "pages") setPanel(wanted);
+  }, []);
   const [subTab, setSubTab] = useState<SubTab>("content");
   const [openId, setOpenId] = useState<string | null>(null);
   const [showPicker, setShowPicker] = useState(false);
@@ -118,6 +124,7 @@ export default function SiteEditor({ siteId }: SiteEditorProps) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "error">("idle");
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
@@ -465,6 +472,34 @@ export default function SiteEditor({ siteId }: SiteEditorProps) {
     }
   };
 
+  const handleCopyDesign = async () => {
+    const designState = aiPreview ?? state;
+    if (!site || !designState) return;
+
+    const design = {
+      format: "maestraweb-design",
+      schemaVersion: 1,
+      exportedAt: new Date().toISOString(),
+      site: {
+        name: designState.name,
+        subdomain: site.subdomain,
+        status: site.status,
+      },
+      theme: designState.theme,
+      activePage: activeSlug,
+      includesPendingAiPreview: Boolean(aiPreview),
+      pages: designState.pages,
+    };
+
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(design, null, 2));
+      setCopyStatus("copied");
+    } catch (err) {
+      console.error("Maestra design copy failed:", err);
+      setCopyStatus("error");
+    }
+  };
+
   if (loading) {
     return <div className="min-h-screen bg-[#0a0a0a] text-gray-400 flex items-center justify-center">Loading editor...</div>;
   }
@@ -533,6 +568,19 @@ export default function SiteEditor({ siteId }: SiteEditorProps) {
               </span>
             )
           )}
+
+          <button
+            type="button"
+            onClick={handleCopyDesign}
+            disabled={!site || !state}
+            title="Copy the complete website design as JSON. Pending AI preview changes are included."
+            className="border border-gray-700 hover:bg-white/10 px-4 py-2.5 rounded-xl font-semibold text-sm transition-all disabled:opacity-50"
+          >
+            <span className="inline-flex items-center gap-2">
+              <Copy size={16} />
+              {copyStatus === "copied" ? "Copied JSON!" : copyStatus === "error" ? "Copy failed - retry" : "Copy Design"}
+            </span>
+          </button>
 
           <button
             onClick={handleSave}

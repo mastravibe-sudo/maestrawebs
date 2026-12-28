@@ -2,7 +2,7 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 import {
   BarChart3,
@@ -46,8 +46,8 @@ interface NavItem {
   icon: LucideIcon;
   /** Only items with a real page have an href. The others are shown as "Soon". */
   href?: string;
-  /** The item that is highlighted while the dashboard home is open. */
-  current?: boolean;
+  /** The ?tab= value this item stands for. It is highlighted while that tab is open. */
+  tab?: string;
 }
 
 interface NavGroup {
@@ -59,10 +59,10 @@ const NAV: NavGroup[] = [
   {
     title: "Main",
     items: [
-      { label: "Overview", icon: LayoutDashboard, href: "/dashboard", current: true },
-      { label: "My Websites", icon: Globe, href: "/dashboard" },
-      { label: "Create Website", icon: PlusCircle },
-      { label: "AI Designer", icon: Sparkles },
+      { label: "Overview", icon: LayoutDashboard, href: "/dashboard", tab: "overview" },
+      { label: "My Websites", icon: Globe, href: "/dashboard?tab=sites", tab: "sites" },
+      { label: "Create Website", icon: PlusCircle, href: "/dashboard?create=1" },
+      { label: "AI Designer", icon: Sparkles, href: "/dashboard?tab=ai", tab: "ai" },
     ],
   },
   {
@@ -94,13 +94,13 @@ const NAV: NavGroup[] = [
   {
     title: "Management",
     items: [
-      { label: "Domains & Hosting", icon: Link2 },
+      { label: "Domains & Hosting", icon: Link2, href: "/dashboard?tab=domains", tab: "domains" },
       { label: "Clients & Team", icon: UsersRound },
       { label: "Integrations", icon: Plug },
       { label: "App Marketplace", icon: Store },
-      { label: "Billing & Plans", icon: CreditCard },
+      { label: "Billing & Plans", icon: CreditCard, href: "/dashboard?tab=billing", tab: "billing" },
       { label: "Usage & Limits", icon: Gauge },
-      { label: "Settings", icon: Settings },
+      { label: "Settings", icon: Settings, href: "/dashboard?tab=settings", tab: "settings" },
       { label: "Help & Support", icon: LifeBuoy, href: "/contact" },
     ],
   },
@@ -115,15 +115,15 @@ interface DashboardShellProps {
   children: ReactNode;
 }
 
-function NavList({ collapsed, pathname, onNavigate }: { collapsed: boolean; pathname: string; onNavigate: () => void }) {
+function NavList({ collapsed, pathname, currentTab, onNavigate }: { collapsed: boolean; pathname: string; currentTab: string; onNavigate: () => void }) {
   return (
     <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-4" aria-label="Dashboard">
       {NAV.map((group) => (
         <div key={group.title}>
           {!collapsed && <p className="mb-1.5 px-3 text-[11px] font-semibold uppercase tracking-wider text-gray-500">{group.title}</p>}
           <ul className="space-y-0.5">
-            {group.items.map(({ label, icon: Icon, href, current }) => {
-              const active = Boolean(current) && href === pathname;
+            {group.items.map(({ label, icon: Icon, href, tab }) => {
+              const active = tab !== undefined && pathname === "/dashboard" && currentTab === tab;
               const base = `flex items-center gap-3 rounded-lg px-3 py-2 text-sm transition-colors ${collapsed ? "justify-center px-0" : ""}`;
               if (!href) {
                 return (
@@ -163,6 +163,8 @@ function NavList({ collapsed, pathname, onNavigate }: { collapsed: boolean; path
 
 export default function DashboardShell({ email, planLabel, signOut, children }: DashboardShellProps) {
   const pathname = usePathname() as string;
+  const searchParams = useSearchParams();
+  const currentTab = searchParams.get("tab") ?? "overview";
   const [collapsed, setCollapsed] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -215,7 +217,7 @@ export default function DashboardShell({ email, planLabel, signOut, children }: 
           </button>
         </div>
 
-        <NavList collapsed={collapsed} pathname={pathname} onNavigate={() => setDrawerOpen(false)} />
+        <NavList collapsed={collapsed} pathname={pathname} currentTab={currentTab} onNavigate={() => setDrawerOpen(false)} />
 
         <div className="hidden border-t border-white/5 p-3 lg:block">
           <button

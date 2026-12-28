@@ -3,6 +3,11 @@ import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
 import type { Database } from "@/types/database";
 
+/** Server Components cannot write cookies; that is expected and safe when the proxy refreshes the session. */
+function isReadOnlyCookiesError(error: unknown): boolean {
+  return error instanceof Error && /cookies can only be modified|read-only/i.test(error.message);
+}
+
 export async function createClient() {
   const cookieStore = await cookies();
 
@@ -19,8 +24,10 @@ export async function createClient() {
             cookiesToSet.forEach(({ name, value, options }) =>
               cookieStore.set(name, value, options)
             );
-          } catch {
-            // setAll called from a Server Component — safe to ignore
+          } catch (error) {
+            if (!isReadOnlyCookiesError(error)) {
+              console.error("Supabase could not refresh the session cookies:", error);
+            }            // setAll called from a Server Component — safe to ignore
             // as long as middleware is refreshing sessions.
           }
         },

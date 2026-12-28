@@ -1,5 +1,5 @@
 // path: app/dashboard/layout.tsx
-import type { ReactNode } from "react";
+import { Suspense, type ReactNode } from "react";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { isTransientSupabaseError } from "@/lib/supabase/errors";
@@ -35,8 +35,10 @@ export default async function DashboardLayout({ children }: { children: ReactNod
   }
 
   return (
-    <DashboardShell email={user?.email ?? null} planLabel={planLabel} signOut={signOut}>
-      {children}
-    </DashboardShell>
+    <Suspense fallback={null}>
+      <DashboardShell email={user?.email ?? null} planLabel={planLabel} signOut={signOut}>
+        {children}
+      </DashboardShell>
+    </Suspense>
   );
 }

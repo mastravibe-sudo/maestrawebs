@@ -45,7 +45,7 @@ export function buildSystemPrompt({ plan, summary, selectedId }: PromptInput): s
     `ACTIONS:
 {"type":"set_theme","patch":{"primaryColor":"#RRGGBB","secondaryColor":"#RRGGBB","backgroundColor":"#RRGGBB","textColor":"#RRGGBB","fontHeading":"Inter","fontBody":"Inter"}}
 {"type":"set_site_name","name":"..."}
-{"type":"add_section","sectionType":"gallery","afterId":"<existing section id, optional>","content":{...},"style":{...}}
+{"type":"add_section","sectionType":"about","afterId":"<existing section id, optional>","content":{"title":"About Us","body":"Business-specific story"},"style":{...}}\n{"type":"add_section","sectionType":"custom","afterId":"<existing section id, optional>","content":{},"style":{...},"blocks":[{"blockType":"heading","content":{"text":"Section heading","size":"large","align":"left"}},{"blockType":"text","content":{"text":"Useful business-specific paragraph","align":"left"}}]}
 {"type":"update_section","id":"<section id>","content":{...},"style":{...},"name":"...","hidden":false}
 {"type":"remove_section","id":"<section id>"}
 {"type":"move_section","id":"<section id>","toIndex":0}
@@ -69,7 +69,7 @@ export function buildSystemPrompt({ plan, summary, selectedId }: PromptInput): s
 2. Use replace_sections only when the customer clearly asks to build or redo the whole website. If you do not yet know the business type, name or tone, ask ONE short question and return no actions. When you do replace, also add a set_theme action and use 5 to 8 sections, starting with a hero.
 3. Use only ids that appear in CURRENT SITE. "this section" or "selected" means the selected section.
 4. Never invent image or video links and never set image fields. If images are needed, tell the customer to upload them with the image picker.
-5. Write real, specific copy from what the customer told you. No lorem ipsum, no placeholders like "Your headline here". Keep text concise.
+5. Write real, specific copy from what the customer told you. No lorem ipsum, no placeholders like "Your headline here". Keep text concise. For every custom section, provide at least one meaningful heading block AND one meaningful text block. Never create an empty custom section. Do not use placeholder block text.
 6. Choose colors with strong contrast between text and background. Use hex colors only.
 7. Never claim a feature exists unless it is in PLATFORM FACTS or in the customer's plan features. If something is not available, say so honestly and offer the closest option (for example, add the content as a section on the current page instead of a new page).
 8. If asked about plans or pricing beyond the plan information below, say you do not have those details and point to the plan options in the dashboard.

@@ -29,7 +29,7 @@ export interface AiSectionSpec {
 export type AiAction =
   | { type: "set_theme"; patch: ThemePatch }
   | { type: "set_site_name"; name: string }
-  | { type: "add_section"; sectionType: SectionType; afterId?: string; content?: ContentPatch; style?: StylePatch }
+  | { type: "add_section"; sectionType: SectionType; afterId?: string; content?: ContentPatch; style?: StylePatch; blocks?: AiBlockSpec[] }
   | { type: "update_section"; id: string; content?: ContentPatch; style?: StylePatch; name?: string; hidden?: boolean }
   | { type: "remove_section"; id: string }
   | { type: "move_section"; id: string; toIndex: number }
@@ -136,6 +136,49 @@ function sanitizeBlockContent(type: BlockType, raw: unknown): ContentPatch | und
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+function sanitizeSectionBlocks(raw: unknown, requireVisibleContent: boolean): AiBlockSpec[] {
+  const blocks: AiBlockSpec[] = [];
+  if (!Array.isArray(raw)) return blocks;
+
+  for (const item of raw.slice(0, MAX_BLOCKS_PER_SECTION)) {
+    if (!isRecord(item)) continue;
+    const blockType = asBlockType(item.blockType);
+    if (!blockType) continue;
+
+    const content = sanitizeBlockContent(blockType, item.content);
+
+    if (requireVisibleContent) {
+      // Custom AI sections must contain real heading and paragraph content.
+      // Image, spacer and button blocks are excluded here because they cannot
+      // guarantee meaningful, working content without additional editor data.
+      if (blockType !== "heading" && blockType !== "text") continue;
+
+      const text = content?.text?.trim() ?? "";
+      if (
+        !text ||
+        /^(?:new heading|write (?:your )?text here\.?|your headline here|lorem ipsum)$/i.test(text)
+      ) {
+        continue;
+      }
+    }
+
+    blocks.push({ blockType, content });
+  }
+
+  if (requireVisibleContent) {
+    const hasHeading = blocks.some(
+      (block) => block.blockType === "heading" && Boolean(block.content?.text?.trim())
+    );
+    const hasText = blocks.some(
+      (block) => block.blockType === "text" && Boolean(block.content?.text?.trim())
+    );
+
+    if (!hasHeading || !hasText) return [];
+  }
+
+  return blocks;
+}
+
 function sanitizeStylePatch(raw: unknown): StylePatch | undefined {
   if (!isRecord(raw)) return undefined;
   const out: StylePatch = {};
@@ -169,15 +212,8 @@ function sanitizeSectionSpec(raw: unknown): AiSectionSpec | null {
   const sectionType = asSectionType(raw.sectionType);
   if (!sectionType) return null;
 
-  const blocks: AiBlockSpec[] = [];
-  if (Array.isArray(raw.blocks)) {
-    for (const item of raw.blocks.slice(0, MAX_BLOCKS_PER_SECTION)) {
-      if (!isRecord(item)) continue;
-      const blockType = asBlockType(item.blockType);
-      if (!blockType) continue;
-      blocks.push({ blockType, content: sanitizeBlockContent(blockType, item.content) });
-    }
-  }
+  const blocks = sanitizeSectionBlocks(raw.blocks, sectionType === "custom");
+  if (sectionType === "custom" && blocks.length === 0) return null;
 
   return {
     sectionType,
@@ -215,6 +251,9 @@ export function sanitizeActions(raw: unknown, ctx: AiActionContext): AiAction[] 
       case "add_section": {
         const sectionType = asSectionType(item.sectionType);
         if (!sectionType) break;
+        const blocks = sanitizeSectionBlocks(item.blocks, sectionType === "custom");
+        if (sectionType === "custom" && blocks.length === 0) break;
+
         const afterId = typeof item.afterId === "string" && sectionById.has(item.afterId) ? item.afterId : undefined;
         out.push({
           type: "add_section",
@@ -222,6 +261,7 @@ export function sanitizeActions(raw: unknown, ctx: AiActionContext): AiAction[] 
           afterId,
           content: sanitizeSectionContent(sectionType, item.content),
           style: sanitizeStylePatch(item.style),
+          blocks: blocks.length > 0 ? blocks : undefined,
         });
         break;
       }
@@ -368,7 +408,12 @@ function applySectionAction(state: SectionsView, action: AiAction): SectionsView
     case "set_site_name":
       return { ...state, name: action.name };
     case "add_section": {
-      const section = buildSection({ sectionType: action.sectionType, content: action.content, style: action.style });
+      const section = buildSection({
+        sectionType: action.sectionType,
+        content: action.content,
+        style: action.style,
+        blocks: action.blocks,
+      });
       return { ...state, sections: insertAfter(state.sections, section, action.afterId) };
     }
     case "update_section":
